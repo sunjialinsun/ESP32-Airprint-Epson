@@ -1,3 +1,10 @@
+// AirPrint on the ESP32: connects the portable AirPrint/IPP server
+// (components/airprint) to the USB printer, serves the maintenance web UI
+// (maint.c) and announces the printer with mDNS / DNS-SD.
+//
+// This is the trimmed platform glue of the Epson L3151 print server: based on
+// ngxson/esp32-usb-to-airprint (MIT) with the scanner, WebDAV upload, upstream
+// web UI, OLED screen and dev-mode backend removed.
 #include "airprint_esp.h"
 
 #include <pthread.h>
@@ -6,28 +13,20 @@
 #include <string.h>
 
 #include "airprint.h"
-#include "canon_bjl.h"
-#include "esp_heap_caps.h"
+#include "crc32.h"
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_timer.h"
-#include "events.h"
-#include "fake_scanner.h"
-#include "webdav.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
-#include "local_config.h"
 #include "maint.h"
 #include "mdns.h"
 #include "print_job.h"
 #include "printer_driver.h"
-#include "scan_service.h"
 #include "settings.h"
-#include "shared_buf.h"
 #include "status_led.h"
 #include "usb_printer.h"
-#include "webui.h"
 
 static const char *TAG = "airprint_esp";
 
@@ -63,28 +62,9 @@ static int s_nslots;                // slots registered with the IPP server
 static char s_hostname[64];
 static uint8_t s_mac[6];
 static SemaphoreHandle_t s_identity_lock;   // the announced models (airprint_esp_driver_changed)
-static const printer_driver_t *s_scan_drv;  // the model eSCL names
-static int s_scan_slot;                     // the printer the scanner belongs to (usb_scanner_slot(), else 0)
 static void (*s_on_job_state)(bool);
-static int s_active;                // jobs and scans running (the LED)
+static int s_active;                // jobs running (the LED)
 static pthread_mutex_t s_active_lock = PTHREAD_MUTEX_INITIALIZER;
-
-// The shared buffer takes all the PSRAM but this much, left for everything
-// else (encoder strips, raster buffers, ...)
-#define PSRAM_RESERVE (512 * 1024)
-#define SHARED_BUF_MIN (1024 * 1024)
-
-// MODE=dev: no printer; jobs are converted, checksummed and kept in the
-// shared buffer. Scans come from the emulated scanner.
-#define DEV_SCANNER_RATE (800 * 1024)   // about what full-speed USB gives
-static uint8_t *s_cap;
-static size_t s_cap_size, s_cap_len;
-static bool s_cap_truncated;
-static volatile bool s_dev_scanning;
-static fake_scanner_t s_fake_scanner;
-static scan_config_t s_scan_cfg;
-static uint32_t s_dev_crc;
-static int64_t s_dev_t0;
 
 // ---------------------------------------------------------------------------
 // printer status
@@ -114,12 +94,9 @@ static void get_status(void *ctx, airprint_status_t *st)
         snprintf(st->message, sizeof(st->message), "Printer not supported");
         return;
     }
-    st->busy = usb_printer_job_active(s->slot) && !s->job_running;     // local test page or scan
-    bool scanning = usb_scanner_active() && usb_scanner_slot() == s->slot;
-    if (scanning)
-        snprintf(st->message, sizeof(st->message), "Scanning");
+    st->busy = usb_printer_job_active(s->slot) && !s->job_running;     // local test page
 
-    // the printer's own status (reasons, message, ink) as its driver reads it
+    // the printer's own status (reasons, message) as its driver reads it
     usb_printer_status_t cs;
     bool have = usb_printer_get_status(s->slot, &cs);
     const printer_driver_t *drv = print_job_driver(s->slot);
@@ -128,7 +105,7 @@ static void get_status(void *ctx, airprint_status_t *st)
     const char *d = have ? cs.detail : "";
     // USB printer class port status: paper empty
     uint8_t port = 0;
-    if (!s->job_running && !scanning && usb_printer_port_status(s->slot, &port) == ESP_OK && (port & 0x20) &&
+    if (!s->job_running && usb_printer_port_status(s->slot, &port) == ESP_OK && (port & 0x20) &&
         !strstr(d, "MediaEmpty")) {
         add_reason(st, "media-empty-error");
         snprintf(st->message, sizeof(st->message), "Out of paper");
@@ -195,9 +172,9 @@ static void job_cancel(void *ctx)
     esp_timer_start_once(s->cancel_timer, CANCEL_FORCE_MS * 1000ULL);
 }
 
-// jobs on both printers and a scan can run at once: the LED shows any. The
-// callback runs under the lock, so the states arrive in the order the
-// count changed (a job ending cannot overwrite the start of the next one)
+// Jobs on both printers can run at once: the LED shows any. The callback runs
+// under the lock, so the states arrive in the order the count changed (a job
+// ending cannot overwrite the start of the next one).
 static void job_state(void *ctx, bool printing)
 {
     pthread_mutex_lock(&s_active_lock);
@@ -215,194 +192,27 @@ static void identify(void *ctx)
 }
 
 // ---------------------------------------------------------------------------
-// MODE=dev backend: a printer that accepts everything and prints nothing
-
-static void dev_get_status(void *ctx, airprint_status_t *st)
-{
-    st->connected = true;
-    snprintf(st->message, sizeof(st->message), "Dev mode: jobs are not printed");
-    st->nsupplies = 2;
-    st->supply[0].name = "Black";
-    st->supply[0].color = "#000000";
-    st->supply[0].level = 80;
-    st->supply[1].name = "Color";
-    st->supply[1].color = "#00FFFF#FF00FF#FFFF00";
-    st->supply[1].level = 30;
-}
-
-static int dev_job_open(void *ctx)
-{
-    if (s_slots[0].job_running || s_dev_scanning)
-        return -1;
-    s_cap = sbuf_acquire(SBUF_PRINT, &s_cap_size);     // NULL: CRC only
-    s_cap_len = 0;
-    s_cap_truncated = false;
-    s_dev_crc = 0;
-    s_dev_t0 = esp_timer_get_time();
-    s_slots[0].job_running = true;
-    if (s_cap)
-        ESP_LOGI(TAG, "dev job started (capture buffer %u KB)", (unsigned)(s_cap_size / 1024));
-    else
-        ESP_LOGI(TAG, "dev job started (capture buffer in use or missing: CRC only)");
-    return 0;
-}
-
-static int dev_job_write(void *ctx, const uint8_t *data, size_t len)
-{
-    s_dev_crc = bjl_crc32(s_dev_crc, data, len);
-    if (s_cap && s_cap_len + len <= s_cap_size) {
-        memcpy(s_cap + s_cap_len, data, len);
-        s_cap_len += len;
-    } else {
-        s_cap_truncated = true;
-        s_cap_len += s_cap ? 0 : len;
-    }
-    return 0;
-}
-
-static int dev_job_sync(void *ctx, const char *what)
-{
-    ESP_LOGI(TAG, "dev: %s (would wait for the printer here)", what ? what : "flush");
-    return 0;
-}
-
-static int dev_job_close(void *ctx, bool ok)
-{
-    if (s_cap)
-        sbuf_release(SBUF_PRINT, s_cap_truncated ? 0 : s_cap_len);
-    s_slots[0].job_running = false;
-    ESP_LOGI(TAG, "DEV job done: %u bytes of printer data, crc32 %08lx, %lld ms%s%s", (unsigned)s_cap_len,
-             (unsigned long)s_dev_crc, (long long)((esp_timer_get_time() - s_dev_t0) / 1000),
-             s_cap_truncated ? ", capture truncated" : "", ok ? "" : ", job failed");
-    if (s_cap && !s_cap_truncated)
-        ESP_LOGI(TAG, "download: curl -o last-job.prn http://<this IP>/dev/last-job.prn");
-    ESP_LOGI(TAG, "internal RAM free %u (min %u), PSRAM free %u",
-             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
-             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
-    return 0;
-}
-
-static bool web_http(airprint_http_t *h, const char *method, const char *path)
-{
-    return maint_http(h, method, path) || webdav_http(h, method, path) || scan_service_http(h, method, path) ||
-           events_http(h, method, path) || webui_http(h, method, path);
-}
-
-static bool dev_http(void *ctx, airprint_http_t *h, const char *method, const char *path)
-{
-    if (strcmp(path, "/dev/last-job.prn") != 0)
-        return web_http(h, method, path);
-    size_t len;
-    const uint8_t *data = sbuf_read_begin(SBUF_PRINT, &len);
-    if (!data)
-        return false;
-    airprint_http_send(h, "200 OK", "application/octet-stream", data, len);
-    sbuf_read_end();
-    return true;
-}
-
-static bool dev_scan_available(void *ctx)
-{
-    return true;
-}
-
-static int dev_scan_open(void *ctx)
-{
-    if (s_slots[0].job_running)
-        return -1;
-    s_dev_scanning = true;
-    return 0;
-}
-
-static void dev_scan_close(void *ctx)
-{
-    if (s_fake_scanner.errors)
-        ESP_LOGW(TAG, "emulated scanner: %d protocol violations, first: %s", s_fake_scanner.errors,
-                 s_fake_scanner.error);
-    s_dev_scanning = false;
-}
-
-// ---------------------------------------------------------------------------
-// scanner
-
-static bool scan_available(void *ctx)
-{
-    int slot = usb_scanner_slot();
-    return slot >= 0 && print_job_driver(slot)->scanner;
-}
-
-static int scan_protocol(void *ctx)
-{
-    return print_job_driver(usb_scanner_slot())->scanner;
-}
-
-static int scan_open(void *ctx)
-{
-    esp_err_t err = usb_scanner_begin();
-    if (err != ESP_OK)
-        ESP_LOGW(TAG, "scanner not available: %s", esp_err_to_name(err));
-    return err == ESP_OK ? 0 : -1;
-}
-
-static void scan_close(void *ctx)
-{
-    usb_scanner_end();
-}
-
-static int scan_io_result(int r)
-{
-    return r >= 0 ? r : r == USB_SCAN_TIMEOUT ? PIXMA_ETIMEDOUT : PIXMA_EIO;
-}
-
-static int scan_write(void *ctx, const uint8_t *data, size_t len, int timeout_ms)
-{
-    return scan_io_result(usb_scanner_write(data, len, (uint32_t)timeout_ms));
-}
-
-static int scan_read(void *ctx, uint8_t *buf, size_t len, int timeout_ms)
-{
-    return scan_io_result(usb_scanner_read(buf, len, (uint32_t)timeout_ms));
-}
-
-static void scan_sleep(void *ctx, int ms)
-{
-    vTaskDelay(pdMS_TO_TICKS(ms));
-}
+// HTTP: everything goes to the maintenance UI (maint.c)
 
 static bool http_handler(void *ctx, airprint_http_t *h, const char *method, const char *path)
 {
-    return web_http(h, method, path);
-}
-
-// Most of the PSRAM, for scans (and the dev mode print capture)
-static void alloc_shared_buf(void)
-{
-    size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
-    size_t size = largest > PSRAM_RESERVE + SHARED_BUF_MIN ? largest - PSRAM_RESERVE : 0;
-    uint8_t *buf = size ? heap_caps_malloc(size, MALLOC_CAP_SPIRAM) : NULL;
-    sbuf_init(buf, buf ? size : 0);
-    if (buf)
-        ESP_LOGI(TAG, "shared buffer: %u KB of PSRAM (%u KB PSRAM left)", (unsigned)(size / 1024),
-                 (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
-    else
-        ESP_LOGW(TAG, "no PSRAM for the shared buffer: scanning disabled");
+    (void)ctx;
+    return maint_http(h, method, path);
 }
 
 // ---------------------------------------------------------------------------
+// mDNS: the _ipp._tcp service with the AirPrint (URF) capabilities
 
-static bool slot_visible(int slot);
-
-// The printer the scanner belongs to: the slot holding the claimed scanner
-// interface (else printer 0), when its model has one
-static bool owns_scanner(const slot_t *s)
+static bool slot_live(int slot)
 {
-    return s->slot == s_scan_slot && s->cfg.driver && s->cfg.driver->scanner && slot_visible(s->slot);
+    usb_printer_info_t info;
+    return usb_printer_get_info(slot, &info) && info.supported;
 }
 
-static bool owns_scanner_hook(void *ctx)
+// printer 0 always; printer 1 while a supported printer is in its slot
+static bool slot_visible(int slot)
 {
-    return owns_scanner(ctx);
+    return slot == 0 || slot_live(slot);
 }
 
 // An mDNS instance name is one DNS label: at most 63 bytes. The name is cut
@@ -453,7 +263,7 @@ static esp_err_t announce_printer(slot_t *s, const char *hostname)
         {"Transparent", "T"},
         {"Binary", "T"},
         {"TBCP", "F"},
-        {"Scan", owns_scanner(s) ? "T" : "F"},    // the eSCL scanner, same UUID
+        {"Scan", "F"},
         {"Fax", "F"},
     };
     esp_err_t err = mdns_service_add(s->cfg.name, "_ipp", "_tcp", IPP_PORT, txt, sizeof(txt) / sizeof(txt[0]));
@@ -473,46 +283,6 @@ static esp_err_t announce_printer(slot_t *s, const char *hostname)
     return ESP_OK;
 }
 
-// eSCL scanner (AirScan): macOS Image Capture / Preview, sane-airscan, Windows.
-// Under the name and UUID of the printer it belongs to.
-static esp_err_t announce_scanner(slot_t *s, const char *hostname)
-{
-    char adminurl[96], icon[96];
-    snprintf(adminurl, sizeof(adminurl), "http://%s.local/", hostname);
-    snprintf(icon, sizeof(icon), "http://%s.local/icon.png", hostname);
-    mdns_txt_item_t scan_txt[] = {
-        {"txtvers", "1"},
-        {"vers", "2.0"},
-        {"rs", "eSCL"},
-        {"ty", s_scan_drv->make_model},
-        {"note", ""},
-        {"pdl", "image/jpeg"},
-        {"cs", "color"},
-        {"is", "platen"},
-        {"duplex", "F"},
-        {"UUID", s->cfg.uuid},
-        {"adminurl", adminurl},
-        {"representation", icon},
-    };
-    esp_err_t err = mdns_service_add(s->cfg.name, "_uscan", "_tcp", WEB_PORT, scan_txt, sizeof(scan_txt) / sizeof(scan_txt[0]));
-    if (err != ESP_OK)
-        ESP_LOGW(TAG, "cannot announce the scanner: %s", esp_err_to_name(err));
-    return err;
-}
-
-// a supported printer is attached to the slot: it holds its model's queue
-static bool slot_live(int slot)
-{
-    usb_printer_info_t info;
-    return usb_printer_get_info(slot, &info) && info.supported;
-}
-
-// printer 0 always; printer 1 while a supported printer is in its slot
-static bool slot_visible(int slot)
-{
-    return slot == 0 || slot_live(slot);
-}
-
 // a service could not be added (out of memory): the next refresh
 // (airprint_esp_driver_changed) announces everything again
 static bool s_mdns_incomplete;
@@ -520,12 +290,10 @@ static bool s_mdns_up;
 static esp_timer_handle_t s_mdns_retry;
 static uint32_t s_mdns_retry_ms;
 
-// The services of every visible printer, and the scanner with the printer it belongs to
 static esp_err_t announce(const char *hostname)
 {
     esp_err_t err = ESP_OK;
     bool incomplete = false;
-    slot_t *scanner_owner = NULL;
     for (int i = 0; i < s_nslots; i++) {
         slot_t *s = &s_slots[i];
         s->announced = slot_visible(i);     // what should be in mDNS
@@ -536,11 +304,7 @@ static esp_err_t announce(const char *hostname)
             incomplete = true;
         if (i == 0)
             err = e;
-        if (owns_scanner(s))
-            scanner_owner = s;
     }
-    if (scanner_owner && announce_scanner(scanner_owner, hostname) != ESP_OK)
-        incomplete = true;
     s_mdns_incomplete = incomplete;
     if (incomplete && s_mdns_retry) {
         // no USB event may come: retry on a timer, 5 s doubling up to 5 min
@@ -655,7 +419,7 @@ static void make_identity(int slot, ident_t *id, const uint8_t mac[6])
     uint16_t tag = 0x9d2a;
     if (strcmp(id->resource, "/ipp/print") != 0) {
         // RFC 4122 variant (10xx): iOS ignores a printer whose UUID has another
-        tag = (uint16_t)(0x8000 | (bjl_crc32(0, (const uint8_t *)id->resource, strlen(id->resource)) & 0x3fff));
+        tag = (uint16_t)(0x8000 | (crc32_calc(0, id->resource, strlen(id->resource)) & 0x3fff));
         if (tag == 0x9d2a)
             tag ^= 1;
     }
@@ -682,7 +446,7 @@ static bool update_identity(slot_t *s)
     return true;
 }
 
-// What IPP, eSCL and mDNS say a printer's model is (same double buffering).
+// What IPP and mDNS say a printer's model is (same double buffering).
 static void set_identity(slot_t *s, const printer_driver_t *drv)
 {
     int i = s->device_id_cur ^ 1;
@@ -692,17 +456,6 @@ static void set_identity(slot_t *s, const printer_driver_t *drv)
     s->cfg.device_id = s->device_id[i];
     s->cfg.make_model = drv->make_model;
     s->cfg.driver = drv;
-}
-
-// The scanner is the scanner slot's model, else printer 0's
-static void set_scan_identity(void)
-{
-    int slot = usb_scanner_slot();
-    s_scan_slot = slot >= 0 ? slot : 0;
-    const printer_driver_t *drv = print_job_driver(s_scan_slot);
-    s_scan_drv = drv;
-    s_scan_cfg.make_model = drv->make_model;
-    s_scan_cfg.uuid = s_slots[s_scan_slot].cfg.uuid;
 }
 
 void airprint_esp_driver_changed(void)
@@ -732,11 +485,6 @@ void airprint_esp_driver_changed(void)
     }
     if (s_mdns_incomplete)
         changed = true;     // retry what failed (also from the retry timer)
-    const printer_driver_t *scan_before = s_scan_drv;
-    int scan_slot_before = s_scan_slot;
-    set_scan_identity();
-    if (s_scan_drv != scan_before || s_scan_slot != scan_slot_before)
-        changed = true;
     if (changed) {
         mdns_service_remove_all();
         announce(s_hostname);
@@ -783,14 +531,12 @@ static void slot_init(slot_t *s, int slot)
         .get_status = get_status,
         .job_open = job_open,
         .job_write = job_write,
-        .owns_scanner = owns_scanner_hook,
         .job_sync = job_sync,
         .job_close = job_close,
         .job_cancel = job_cancel,
         .job_state = job_state,
         .identify = identify,
         .http_handler = http_handler,
-        .home_html = SCAN_HOME_HTML,
         .ctx = s,
     };
     set_identity(s, drv);
@@ -807,52 +553,15 @@ esp_err_t airprint_esp_start(const char *hostname, void (*on_job_state)(bool pri
     ESP_LOGI(TAG, "printer driver: %s (%s)", s_slots[0].cfg.driver->id, s_slots[0].cfg.make_model);
 
     airprint_config_t *cfg = &s_slots[0].cfg;
-    alloc_shared_buf();
-    webdav_init(WEBDAV_URL, WEBDAV_USERNAME, WEBDAV_PASSWORD, WEBDAV_FOLDER, WEBDAV_AUTO_UPLOAD);
-    s_scan_cfg = (scan_config_t){
-        .kept = webdav_kept,
-        .available = scan_available,
-        .open = scan_open,
-        .close = scan_close,
-        .io = {.write = scan_write, .read = scan_read, .sleep_ms = scan_sleep},
-        .protocol = scan_protocol,
-        .state = job_state,
-        .uuid = s_slots[0].cfg.uuid,
-    };
-    set_scan_identity();
-    bool dev = strcmp(MODE, "dev") == 0;
-    if (dev) {
-        ESP_LOGW(TAG, "MODE=dev: AirPrint jobs are converted but NOT printed, scans come from an emulated scanner");
-        cfg->get_status = dev_get_status;
-        cfg->job_open = dev_job_open;
-        cfg->job_write = dev_job_write;
-        cfg->job_sync = dev_job_sync;
-        cfg->job_close = dev_job_close;
-        cfg->job_cancel = NULL;
-        cfg->http_handler = dev_http;
-        if (fake_scanner_init(&s_fake_scanner, DEV_SCANNER_RATE) == 0) {
-            s_scan_cfg.available = dev_scan_available;
-        s_scan_cfg.protocol = NULL;     // the emulated scanner is a PIXMA
-            s_scan_cfg.open = dev_scan_open;
-            s_scan_cfg.close = dev_scan_close;
-            s_scan_cfg.io = fake_scanner_io(&s_fake_scanner);
-        }
-    }
-    scan_service_init(&s_scan_cfg);
-    // live state for the web UI (GET /events)
-    events_add_source("printers", airprint_printers_json, NULL);
-    events_add_source("scan", scan_service_status_json, NULL);
     if (airprint_start(cfg) != 0)
         return ESP_FAIL;
     s_nslots = 1;
-    // the second USB printer (dev mode has one fake printer only)
-    for (int i = 1; i < USB_PRINTER_SLOTS && !dev; i++) {
+    // the second USB printer
+    for (int i = 1; i < USB_PRINTER_SLOTS; i++) {
         if (airprint_add_printer(&s_slots[i].cfg) < 0)
             break;
         s_nslots++;
     }
-    if (events_start() != 0)
-        return ESP_FAIL;
     const esp_timer_create_args_t rargs = {.callback = mdns_retry_cb, .name = "mdns_retry"};
     esp_timer_create(&rargs, &s_mdns_retry);
     esp_err_t err = start_mdns(hostname);

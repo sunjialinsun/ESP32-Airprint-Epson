@@ -43,7 +43,7 @@ EPSON L3151：打印（分色/加网由打印机自己完成）
 | 板子上的两个 Type-C | **`ESP32-OTG`**（GPIO19/20 原生 USB）→ **接打印机（走数据）**；**`USB转串口`**（CH340C）→ **接电脑烧录/看日志，或接 5V USB 电源给板子供电** |
 | 打印机 | EPSON L3151（L3150 系列），打印机**单独接市电** |
 | 线材 / 电源 | ① Type-C 公 → USB-B 公（方口）**数据线**：板子 OTG 口 → 打印机 USB 口；② Type-C **供电线** + **5V USB 电源适配器**（手机充电头即可）：插板子「USB转串口」口 |
-| 电脑（仅烧录 / 调试时需要） | Windows / macOS / Linux，装 PlatformIO（VS Code 插件或 `pio` CLI）、Python 3、Node.js（首次构建上游 web UI 用） |
+| 电脑（仅烧录 / 调试时需要） | Windows / macOS / Linux，装 PlatformIO（VS Code 插件或 `pio` CLI）与 Python 3 |
 
 ![ESP32-S3-N16R8 开发板两个 Type-C 口说明](docs/images/esp32-s3-n16r8-board.jpg)
 
@@ -159,25 +159,47 @@ pio device monitor -p COM6 -b 115200
 - 其他爱普生型号（协议为通用 ESC/P-R，但只在这台 L3150 系列上调过参数）。
 - 备用 Wi-Fi 的真实断网自动切换（逻辑已实现，无第二台 AP 可测）。
 
+## 固件版本与 bin 文件
+
+编译好的固件放在 [`firmware/bin/`](firmware/bin/)（每个发布版本一份 `.bin` + `SHA256SUMS`，说明见 [`firmware/bin/README.md`](firmware/bin/README.md)）：
+
+| 版本 | 文件 | 说明 |
+|---|---|---|
+| v0.4.0 | [`firmware/bin/esp32-epson-airprint-v0.4.0.bin`](firmware/bin/esp32-epson-airprint-v0.4.0.bin) | 首个发布版本（整理后的精简固件：Flash 占用约 26%，仅含 L3151 所需驱动与维护界面） |
+
+- 从源码烧录：`pio run -e esp32s3 -t upload --upload-port COMx`
+- 用网页升级：维护页「固件升级（OTA）」直接上传该 `.bin`（双 OTA 分区 + 自动回滚）
+- 用 esptool 烧应用镜像：`esptool.py --chip esp32s3 write_flash 0x20000 firmware-v0.4.0.bin`（保留 NVS 设置；首次建议从源码整片烧录）
+- v0.1 ~ v0.3 为开发过程版本，未单独留档；自 v0.4.0 起逐版归档。
+
 ## 仓库结构
 
 ```
 esp32-epson-airprint/
-├─ firmware/                 # 固件工程（基于 ngxson/esp32-usb-to-airprint，MIT）
+├─ firmware/                 # 固件工程（只含 L3151 所需代码；基于 ngxson/esp32-usb-to-airprint，MIT）
+│  ├─ bin/                   # ★ 编译好的固件（按版本归档：esp32-epson-airprint-v0.4.0.bin + SHA256SUMS）
 │  ├─ src/
-│  │  ├─ main.c              # 入口；BOOT 长按：忙时取消作业 / 空闲 5s 开配网热点
+│  │  ├─ main.c              # 入口；BOOT：双击测试页 / 打印中长按 2s 取消 / 空闲长按 5s 开配网热点
 │  │  ├─ settings.c/h        # NVS 设置（Wi-Fi 主/备、名称、管理 PIN；写操作走内部 RAM 任务）
 │  │  ├─ wifi.c/h            # 配网 AP / 强制门户 DNS / 试连回滚 / 主备切换 / pairing 热点 / SNTP
-│  │  ├─ maint.c/h           # 网页维护界面的 HTTP API（挂在 80 端口）
-│  │  ├─ airprint_esp.c/h    # IPP/AirPrint 与 USB 打印机接线、mDNS 发布
+│  │  ├─ maint.c/h           # 网页维护界面的 HTTP API（80 端口）
+│  │  ├─ airprint_esp.c/h    # AirPrint/IPP 与 USB 打印机接线、mDNS 发布
+│  │  ├─ print_job.c/h       # 测试页与驱动握手
+│  │  ├─ usb_printer.c/h     # USB Host 打印机类（OTG 口）
 │  │  ├─ debug.c/h           # RAM 日志环（网页日志用）与 debug 服务（MODE=debug）
-│  │  └─ ...
-│  ├─ components/printers/epson_escpr.c   # ★ 自研 Epson L3150 ESC/P-R 驱动
-│  ├─ components/airprint/                # 上游 IPP/AirPrint 服务端（+ 作业取消/列表接口）
-│  ├─ web_maint/index.html                # ★ 维护网页（中文/English），构建时打包成 maint_page.h
-│  ├─ tools/gen_maint_page.py             # web_maint/index.html → src/maint_page.h
-│  ├─ platformio.ini / CMakeLists.txt     # 构建配置（版本 0.4.0）
-│  └─ .env.example                        # Wi-Fi 等出厂默认配置模板（不要提交 .env）
+│  │  ├─ status_led.c/h、symtab.c/h、crc32.h
+│  │  └─ Kconfig.projbuild、CMakeLists.txt、idf_component.yml
+│  ├─ components/
+│  │  ├─ airprint/           # AirPrint/IPP 服务端 + URF 解码（上游核心，MIT；+ 作业取消/列表扩展）
+│  │  └─ printers/           # epson_escpr.c（★ 自研 ESC/P-R 驱动）+ printers.c 驱动注册表
+│  ├─ web_maint/index.html   # ★ 维护网页（中/英文），构建时打包成 src/maint_page.h
+│  ├─ tools/                 # 构建前脚本：gen_local_config.py、gen_maint_page.py
+│  ├─ platformio.ini         # PlatformIO 工程（esp32s3 / N16R8）
+│  ├─ CMakeLists.txt         # 固件版本 0.4.0
+│  ├─ partitions.csv         # nvs / otadata / 2×4MB OTA / coredump
+│  ├─ sdkconfig.defaults     # 16MB flash / 8MB Octal PSRAM / 看门狗 / OTA 回滚 / coredump
+│  ├─ .env.example           # 出厂默认配置模板（不要提交 .env）
+│  └─ README.md              # 固件说明：目录、构建与烧录、bin、与上游关系
 ├─ tools/                    # 开发/验证用脚本
 │  ├─ epson_escpr_test.py    # PC 端构造 ESC/P-R 测试页（Windows RAW 队列直发验证）
 │  ├─ esp32_ipp_test.py      # 直接向 ESP32 提交 image/urf IPP Print-Job
@@ -187,7 +209,8 @@ esp32-epson-airprint/
 │  └─ serial_rename_probe.py # 串口 + 改名请求调试小工具
 ├─ docs/
 │  ├─ PROJECT_NOTES.md       # 工程笔记：协议、架构、API、实测记录、踩坑
-│  └─ PRD_ESP32_web_ui.md    # 网页维护界面 PRD
+│  ├─ PRD_ESP32_web_ui.md    # 网页维护界面 PRD
+│  └─ images/                # 开发板标注图、实机打印测试页照片
 ├─ LICENSE                   # MIT（含上游版权声明）
 └─ README.md
 ```

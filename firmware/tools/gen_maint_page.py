@@ -46,5 +46,7 @@ def main():
     return 0
 
 
-if __name__ == "__main__":
-    sys.exit(main())
+# Runs as a PlatformIO pre-script (extra_scripts) where SCons executes the file
+# body directly, so main() is called unconditionally (no __main__ guard).
+main()
+

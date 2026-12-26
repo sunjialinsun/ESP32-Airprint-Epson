@@ -1,28 +1,16 @@
-// The printer drivers built into the firmware. A new driver: add its
-// declaration and its entry here, its source to CMakeLists.txt (and to
-// host/Makefile for the host build). The firmware picks the one that matches
-// the attached printer, else CONFIG_PRINTER_DRIVER.
+// The printer drivers built into the firmware. This Epson L3151 build ships
+// only the L3150 series ESC/P-R driver (epson_escpr.c); a new driver: add its
+// declaration and its entry here and its source to CMakeLists.txt.
 #include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "printer_driver.h"
 
-extern const printer_driver_t canon_mg2500_driver, canon_mg2400_driver, canon_p200_driver, canon_mg2900_driver,
-    canon_mg3000_driver, canon_e470_driver, canon_e460_driver, canon_ip2800_driver, canon_e3100_driver,
-    canon_ts3100_driver, canon_mp230_driver, canon_ip2700_driver, canon_mp250_driver, canon_mp270_driver,
-    canon_mp280_driver, canon_mp490_driver, canon_mp493_driver, canon_mp495_driver, canon_mx340_driver,
-    canon_mx350_driver, canon_mx360_driver, canon_mx410_driver, canon_mx420_driver, canon_mf220_driver, canon_g1010_driver, tp732h_driver, brother_hl2140_driver,
-    brother_hl_l2300d_driver, hp_deskjet2540_driver, epson_l3150_driver;
-extern const printer_driver_t kyocera_fs1040_driver;
+extern const printer_driver_t epson_l3150_driver;
 
 const printer_driver_t *const printer_drivers[] = {
-    &canon_mg2500_driver, &canon_mg2400_driver, &canon_p200_driver, &canon_mg2900_driver, &canon_mg3000_driver,
-    &canon_e470_driver, &canon_e460_driver, &canon_ip2800_driver, &canon_e3100_driver, &canon_ts3100_driver,
-    &canon_mp230_driver, &canon_ip2700_driver, &canon_mp250_driver, &canon_mp270_driver, &canon_mp280_driver,
-    &canon_mp490_driver, &canon_mp493_driver, &canon_mp495_driver, &canon_mx340_driver, &canon_mx350_driver,
-    &canon_mx360_driver, &canon_mx410_driver, &canon_mx420_driver, &canon_mf220_driver, &canon_g1010_driver, &tp732h_driver, &brother_hl2140_driver, &hp_deskjet2540_driver,
-    &brother_hl_l2300d_driver, &kyocera_fs1040_driver, &epson_l3150_driver,
+    &epson_l3150_driver,
     NULL,
 };
 

@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "canon_bjl.h"
+#include "crc32.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "nvs.h"
@@ -17,11 +17,8 @@ static const char *TAG = "print_job";
 #define PRINTER_NVS_NAMESPACE "printer"
 #define PRINTER_NVS_DRIVER "driver"
 
-#if CONFIG_PRINTER_RES_300
-#define TEST_PAGE_DPI 300
-#else
-#define TEST_PAGE_DPI 600
-#endif
+// Preferred test-page resolution; the driver's own list decides when it is not offered
+#define TEST_PAGE_DPI 360
 
 static const printer_driver_t *s_configured_driver;
 static bool s_configured_loaded;
@@ -184,7 +181,7 @@ static int test_write(void *ctx, const uint8_t *data, size_t len)
     test_out_t *o = ctx;
     o->bytes += len;
     if (o->dry_run) {
-        o->crc = bjl_crc32(o->crc, data, len);
+        o->crc = crc32_calc(o->crc, data, len);
         return 0;
     }
     return usb_printer_write(o->slot, data, len) == ESP_OK ? 0 : -1;

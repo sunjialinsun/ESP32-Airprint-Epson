@@ -1,9 +1,7 @@
 // The printer driver (the one of the attached printer, else the one the
 // firmware is built for: CONFIG_PRINTER_DRIVER), its handshake with the
-// printer, and the button's test page job: the driver
-// renders the page line by line and it goes to the printer (or, for a dry
-// run, into a CRC so the output can be compared with the host harness:
-// `host/bjl_host testpage <dpi> out.prn`).
+// printer, and the button's/UI's test page job: the driver renders the page
+// line by line and it goes to the printer (or, for a dry run, into a CRC).
 #pragma once
 
 #include <stdbool.h>

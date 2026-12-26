@@ -57,7 +57,6 @@ endp / endj / JE          结束页/作业
 |---|---|
 | `components/printers/epson_escpr.c` | **新增**：Epson L3150 系列 ESC/P-R 驱动（头文件、页参数、逐行编码、RLE、测试页） |
 | `components/printers/printers.c`、`CMakeLists.txt` | 注册驱动 |
-| `host/Makefile` | host 测试桩加入驱动 |
 | `src/Kconfig.projbuild` | `PRINTER_DRIVER` 默认改 `epson-l3150` |
 | `CMakeLists.txt` | `PROJECT_VER` → `0.4.0` |
 
@@ -134,11 +133,10 @@ endp / endj / JE          结束页/作业
 
 ---
 
-## 4. 日志、时间、OLED
+## 4. 日志与时间
 
 - **日志环**：`debug_log_start(64KB)` 自启动即运行（PSRAM），`ESP_LOGx` 同时进环并保留跨崩溃尾部（RTC memory）。网页「运行日志」取尾部 12 KB，前端按 `E (` / `W (` 高亮、支持复制与下载 `.txt`。
 - **时间**：SNTP 同步后 `/api/status` 返回 `epoch/time_synced`，页面显示本地时间；作业列表仍用相对时间（`ended_ago`），不依赖时钟。
-- **OLED**（如接了屏）：`oled_start(settings_hostname())` 持有 `settings` 内部缓冲指针，改主机名时原地 `snprintf` 更新，屏幕自动跟随，无需额外代码。
 
 ---
 
@@ -156,9 +154,11 @@ endp / endj / JE          结束页/作业
 7. **作业历史**：上游 IPP 作业环 `s_jobs[MAX_JOBS=10]` 不含本地测试页；`maint.c` 另维护 4 格本地作业环（`portMUX` 临界区），`/api/jobs` 合并排序；测试页取消用 `s_local_cancel` 标志区分「已取消」与「失败」。
 8. **mDNS 改名**：`airprint_esp_names_changed()` 需拿 `s_identity_lock`，先改 hostname/instance 再 `update_identity` 全槽 + `mdns_service_remove_all()` + `announce()`。实测 `_universal._sub._ipp._tcp` 与 SRV 立即变更。
 9. **Series 名称**：mDNS 实例名与 IPP printer-name 都取 `settings_service_name()`（默认 `EPSON L3151 (ESP32)`）；主机名默认 `l3151-print`。
-10. **上游 web Svelte UI 仍在构建**：`tools/gen_web.py` 需要 Node.js（首次 `npm ci` + `vite build` 较慢，离线环境会退回已有 `web/dist`）。维护页不走它，走 `web_maint/` 轻量单文件。
+10. **上游无关部分组成已移除**（整理时）：上游 Svelte 网页 `web/`、扫描仪（eSCL）、WebDAV、OLED、`MODE=dev`、其它品牌驱动（Canon/HP/Brother/Kyocera）、host 测试桩、上游文档/工具脚本全部删除；固件只保留本项目需要的 AirPrint 核心 + USB Host + Epson 驱动 + 维护界面。维护页是 `web_maint/` 单文件，构建不再需要 Node.js。
 
 ---
+
+- **18:06–18:16 固件工程精简（仍为 v0.4.0）与 bin 归档**：`firmware/` 从基于上游整树（13 MB，含 11 MB 上游 docs、Svelte 网页、扫描/WebDAV/OLED/dev 模式、其它品牌驱动、host/工具脚本）精简为仅 L3151 所需（源码 ~580 KB）。重编译通过：Flash 1,085,355 B（25.9%，原 48.5%）、RAM 20.5%；通过网页 OTA 刷入并实测：启动正常、`psram` 空闲从 ~0.5 MB 升到 ~8 MB、`/api/status` 正常、`esp32_ipp_test.py` 提交 URF 作业 21.5 s 完成并实际打印（IPP 0x0000，`job-completed-successfully`）。复验修复点：`gen_maint_page.py` 作为 PlatformIO pre-script 执行时 `__main__` 守卫不成立 → 改为无条件 `main()`。已归档 `firmware/bin/esp32-epson-airprint-v0.4.0.bin`（1,085,760 B，SHA-256 `7d096325...`）+ `SHA256SUMS` + `bin/README.md`；历史 v0.1~v0.3 未留档。根 README、firmware/README.md、PROJECT_NOTES 已同步更新（去掉 Node.js 依赖、新目录树、固件版本与 bin 章节）。
 
 ## 6. 实测记录
 
@@ -184,6 +184,7 @@ endp / endj / JE          结束页/作业
 | USB 重检 | ✅ `vid 1208,pid 4419,port_status 24 (0x18 selected+no_error)` |
 | 备用 Wi-Fi 保存/重启持久/清除 | ✅ 状态 `backup_ssid` 正确，日志 `wifi configured + backup` |
 | SNTP / mDNS / 系统信息 | ✅ `time_synced=true`、`mdns=true`、reset=上电、MAC 显示 |
+| **固件目录精简后复测**（v0.4.0 slim） | 网页 OTA 刷入精简版 → IPP URF 测试页 | ✅ 21.5 s 完成并实际打印；PSRAM 空闲 ~8 MB、mDNS=true、驱动 epson-l3150 |
 
 **尚未真机逐项验证：**
 - 备用 Wi-Fi 的**真实断网自动切换**（手头没有第二台可用 AP，也没有经 API 写无效主网络的入口；逻辑见 §3.4）
@@ -196,7 +197,7 @@ endp / endj / JE          结束页/作业
 ## 7. 构建 / 烧录 / 调试速查
 
 ```bash
-# 依赖：PlatformIO CLI 或 VS Code PlatformIO；Python3；Node.js；USB 数据线接 CH340 口
+# 依赖：PlatformIO CLI 或 VS Code PlatformIO；Python3；USB 数据线接 CH340 口
 cd firmware
 pio run -e esp32s3                     # 编译（首次需联网下 espressif32@6.12.0 / mdns 组件 / npm）
 pio run -e esp32s3 -t upload --upload-port COM6
@@ -218,7 +219,7 @@ pio device monitor -p COM6 -b 115200   # 串口日志（CH340）
 
 - **送纸器**：本机 L3151 有机械老毛病（偶发 feeder 故障、首页顶部边框缺几毫米），非固件问题；网页已加提示。
 - **墨量**：L3151 为无屏基础款、没有墨量传感器，爱普生官方说明这类机型没有可显示的墨量百分比（要确认余量只能目视墨仓刻度）；软件里即使有也只是按耗墨估算的值。界面不显示、不做假数据。
-- **扫描**：不做；MI_00 扫描仪接口未驱动（上游 Canon 扫描功能保留给其它机型）。
+- **扫描**：不做；MI_00 扫描仪接口未驱动，扫描组件与 eSCL 广播已从固件移除。
 - **单打印机为主**：上游支持两个 USB 槽，维护页与作业列表只面向打印机 0。
 - **性能**：A4 360 dpi RGB 一页原始 34 MB，RLE 后约 0.5 MB；USB Full Speed 下测试页约 20 s/页，iPhone 多页文档类似量级。只声明 360 dpi。
 - **2.4 GHz only**（ESP32-S3 与 L3151 都是）。
@@ -227,22 +228,38 @@ pio device monitor -p COM6 -b 115200   # 串口日志（CH340）
 
 ---
 
-## 9. 文件改动清单（相对上游 `ngxson/esp32-usb-to-airprint@e81fdb9`）
+## 9. 目录与文件说明（整理后）
 
-**新增：**
-- `firmware/components/printers/epson_escpr.c`
-- `firmware/src/settings.c` / `settings.h`
-- `firmware/src/maint.c` / `maint.h`
-- `firmware/tools/gen_maint_page.py`
-- `firmware/web_maint/index.html`
-- （生成物，不入库：`firmware/src/maint_page.h`、`firmware/src/local_config.h`）
+仓库分两层：根目录（说明文档、验证工具、图片）+ `firmware/`（可独立编译的固件工程，基于上游 `ngxson/esp32-usb-to-airprint@e81fdb9`，MIT）。
 
-**修改：**
-- `CMakeLists.txt`（版本 0.4.0）、`platformio.ini`（加 gen_maint_page.py 预脚本）
-- `components/airprint/airprint.c`、`components/airprint/include/airprint.h`（cancel_active / get_jobs）
-- `components/printers/printers.c`、`components/printers/CMakeLists.txt`、`host/Makefile`、`src/Kconfig.projbuild`
-- `src/CMakeLists.txt`、`src/main.c`、`src/wifi.c`、`src/wifi.h`
-- `src/airprint_esp.c`、`src/airprint_esp.h`、`src/debug.c`、`src/debug.h`
-- `.env.example`、`.gitignore`（本仓库更新）
+**`firmware/` 相对上游的主要改动：**
 
-**许可证：** 上游 MIT（© 2026 Xuan-Son Nguyen），本仓库连同修改继续 MIT 发布；ESC/P-R 仅参考了 GPL 驱动与社区文档的协议字段，未链接或拷贝其代码。
+*新增（本项目代码）：*
+- `src/settings.c/.h` — NVS 设置（Wi-Fi 主/备、服务名、主机名、管理 PIN）
+- `src/maint.c/.h` + `web_maint/index.html` + `tools/gen_maint_page.py` — 网页维护界面与 API
+- `src/crc32.h` — 小型 CRC-32（UUID 标签、dry-run 校验）
+- `components/printers/epson_escpr.c` — ★ Epson L3150 系列 ESC/P-R 驱动
+- `firmware/bin/` — 各版本编译好的 `.bin` 与 `SHA256SUMS`
+
+*修改：*
+- `CMakeLists.txt`（版本 0.4.0）、`platformio.ini`（仅保留 esp32s3 env，pre 脚本 gen_local_config.py + gen_maint_page.py）
+- `components/airprint/airprint.c`、`include/airprint.h`（新增 `airprint_cancel_active()`、`airprint_get_jobs()`）
+- `components/printers/printers.c`、`components/printers/CMakeLists.txt`（只注册 `epson_l3150_driver`）
+- `src/main.c`（去扫描/OLED/WebDAV；BOOT：双击测试页 / 打印中长按 2s 取消 / 空闲长按 5s 开配网热点）
+- `src/airprint_esp.c/.h`（以维护页接管 HTTP；去掉扫描、WebDAV、上游网页、dev 模式；新增 `airprint_esp_names_changed()`、`airprint_esp_mdns_ok()`）
+- `src/wifi.c/.h`（重写：配网 AP/门户 DNS/试连回滚/主备切换/pairing 热点/SNTP；TAG 改 `wifi_mgr`）
+- `src/debug.c/.h`（新增 `debug_log_tail()`；日志环常开）
+- `src/print_job.c/.h`（`TEST_PAGE_DPI=360`；CRC-32 用本地 `crc32.h`；去掉 canon_bjl 依赖）
+- `src/Kconfig.projbuild`（去 Canon 分辨率/OLED 选项，驱动默认 `epson-l3150`）
+- `src/CMakeLists.txt`（源文件与依赖精简）
+- `.env.example`（L3151 默认：`PRINTER_NAME=EPSON L3151 (ESP32)`、`HOSTNAME=l3151-print`、`MODE=normal`，去掉 WebDAV/dev）
+- `sdkconfig.defaults`（去掉 QEMU 专用项）
+
+*删除（上游与本项目无关）：*
+- 其它品牌驱动：`canon_pixma.c`、`canon_ufr2.c`、`tp_label.c`、`brother_hbp.c`、`brother_laser.c`、`hp_pcl3gui.c`、`hp_deskjet.c`、`kyocera_kpsl.c`、`printers/jbig/`、`include/brother_hbp.h`、`include/hp_pcl3gui.h`、`LICENSE.rastertokpsl-re`
+- 组件：`components/canon_bjl/`、`components/scanner/`、`components/webdav/`、`components/webui/`、`components/oled/`
+- 应用文件：`src/oled.c/.h`、`src/qemu_selftest.c`
+- 上游网页源码 `web/`；上游文档 `docs/`（9 张图 11 MB）；`AGENTS.md`；`.github/`；`host/` 测试桩
+- 上游工具/参考脚本（仅留构建用的 2 个）；`partitions_4mb.csv`、`sdkconfig.defaults.qemu`、`sdkconfig.defaults.supermini`；`host` 目标 `post:tools/ota_target.py`
+
+*许可证：* 上游 MIT（© 2026 Xuan-Son Nguyen），本仓库连同修改继续 MIT；ESC/P-R 仅参考了 GPL 驱动与社区文档的协议字段，未链接或拷贝其代码。
