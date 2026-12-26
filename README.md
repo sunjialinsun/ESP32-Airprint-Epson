@@ -71,7 +71,36 @@ pio device monitor -p COM6 -b 115200
 4. 手机连回原 Wi-Fi，在任意 App 点「打印 / 分享 → 打印」，打印机列表里出现 **EPSON L3151 (ESP32)**。
 5. 浏览器打开 `http://l3151-print.local/` 进入维护页（或 IP，例如 `http://192.168.1.62/`）。
 
-更多：**构造 / 协议 / API / 实测记录 / 踩坑** 见 [`docs/PROJECT_NOTES.md`](docs/PROJECT_NOTES.md)，产品需求见 [`docs/PRD_ESP32_web_ui.md`](docs/PRD_ESP32_web_ui.md)。
+更多：**构造 / 协议 / API / 踩坑** 见 [`docs/PROJECT_NOTES.md`](docs/PROJECT_NOTES.md)，产品需求见 [`docs/PRD_ESP32_web_ui.md`](docs/PRD_ESP32_web_ui.md)。
+
+## 验证记录（EPSON L3151 实测）
+
+> 以下全部在真机 **EPSON L3151**（USB `04B8:1143`，`L3150 Series`，固件 `ESCPR1`，只认 ESC/P-R）上完成；测试固件 v0.4.0，板子为 ESP32-S3-N16R8，打印机接板子 `ESP32-OTG` 口。
+
+| # | 验证项 | 方法 | 结果 |
+|---|---|---|---|
+| 1 | **ESC/P-R 数据流真机出纸** | PC 用 `tools/epson_escpr_test.py` 生成 A4 360 dpi 测试页（7 根色条、50% 灰块、文字 “L3151 / ESCPR OK”、边框），经 Windows RAW 队列（USB001）直发打印机 | ✅ 出纸：7 色条颜色正确、灰块中性、文字清晰、右/下/左边框正确；**顶部边框缺失是本机送纸器机械老毛病**，与数据流无关（同一文件后来经 ESP32 打印一致） |
+| 2 | **C 驱动与 Python 基准逐字节对比** | `tools/test_driver_host.c` 把 `components/printers/epson_escpr.c` 编进主机程序生成作业，用 `tools/compare_jobs.py` 与第 1 步 Python 作业对比 | ✅ 命令帧（`setq/setj/JS/PP`）、几何、3970 行行数与像素完全一致（仅 5×7 字形 K 有意不同） |
+| 3 | **ESP32 识别爱普生 USB** | 烧录后看串口日志 | ✅ `04b8:1143 "EPSON" "L3150 Series"`；1284 ID = `MFG:EPSON;CMD:ESCPL2,BDC,D4,D4PX,ESCPR1,END4,GENEP;MDL:L3150 Series;…`；匹配驱动 `epson-l3150`，`printer ready` |
+| 4 | **ESP32 端到端 AirPrint 链路（URF→ESC/P-R→USB）** | PC 用 `tools/esp32_ipp_test.py` 向 ESP32 的 631 端口提交 `image/urf` A4 360 dpi 作业，ESP32 解码 URF → epson-l3150 驱动 → USB OTG → L3151 | ✅ HTTP 200、IPP 状态 `0x0000`、`job-completed-successfully`，耗时约 19.8 秒/页，打印机实际出纸 |
+| 5 | **iPhone 真机配网 + AirPrint 打印** | iPhone 连 `ESP32 airprint wifi config` 热点完成配网，再从系统「打印」选 `EPSON L3151 (ESP32)` 打印一份 **7 页英语学案** | ✅ 配网成功、打印成功，网页作业记录显示该作业 `completed`（7 页） |
+| 6 | **网页打印测试页** | 维护页按钮 / `POST /api/printer/testpage`（C 版 `print_job_test_page` 在 ESP32 上直接驱动打印机） | ✅ `{"ok":true,"bytes":497769,"ms":21508,"dpi":360}`，字节数与 PC 基准一致，实际出纸 |
+| 7 | **中途取消打印** | ① AirPrint/IPP 作业进行中调用 `POST /api/printer/cancel` ② 网页测试页打印中取消 | ✅ ① 约 5 秒后中止，IPP 返回 `job-state 7 (canceled) / job-canceled-by-user`；② 测试页返回「已取消」并记入最近作业；打印机均恢复 `idle / Ready` |
+| 8 | **USB 端口状态重检** | `POST /api/printer/recheck`（Printer Class `GET_PORT_STATUS`） | ✅ `vid=0x04B8, pid=0x1143, port_status=0x18（selected + no error）` |
+| 9 | **网页 OTA 升级后仍可正常打印** | 上传 2.2 MB `firmware.bin` 到 `/api/ota` → 重启 → 确认 `ota_state valid` | ✅ 16.8 秒写完 `ota_1` 分区，20 秒健康确认通过；Wi-Fi、名称保留，打印机仍 `Ready`；损坏/过小固件首块即被拒（`ESP_ERR_OTA_VALIDATE_FAILED`），不重启 |
+
+**这台 L3151 的已知硬件特点（非固件问题）**
+
+- **送纸器机械老毛病**：偶发报送纸器故障、或首页顶部几毫米印不出来（例如测试页顶部边框缺失）。同一份数据重打或换纸后正常；维护页已加排查提示。
+- 该机型不通过此 USB 接口上报墨量，页面不做假数据显示。
+- 只支持 **2.4 GHz Wi-Fi**；USB Full Speed 下 A4 360 dpi 彩页约 20 秒/页。
+
+**未验证 / 未做的**
+
+- 除 A4 360 dpi 外的纸型/分辨率（驱动只声明 A4/Letter、360 dpi；Letter 未实打，600 dpi 不声明）。
+- 照片类大图、超长多页文档的速度与内存压力（已验证 7 页文档经 iPhone 打印）。
+- 其他爱普生型号（协议为通用 ESC/P-R，但只在这台 L3150 系列上调过参数）。
+- 备用 Wi-Fi 的真实断网自动切换（逻辑已实现，无第二台 AP 可测）。
 
 ## 仓库结构
 
