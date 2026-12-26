@@ -7,6 +7,7 @@
 #include <strings.h>
 #include <time.h>
 
+#include "driver/temperature_sensor.h"
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -27,6 +28,41 @@
 #include "wifi.h"
 
 static const char *TAG = "maint";
+
+// ---------------------------------------------------------------------------
+// on-chip temperature sensor (ESP32-S3 die temperature, not ambient)
+// ---------------------------------------------------------------------------
+static temperature_sensor_handle_t s_tsens;
+static SemaphoreHandle_t s_tsens_lock;
+
+void maint_init(void)
+{
+    temperature_sensor_config_t cfg = TEMPERATURE_SENSOR_CONFIG_DEFAULT(-10, 80);
+    esp_err_t err = temperature_sensor_install(&cfg, &s_tsens);
+    if (err == ESP_OK)
+        err = temperature_sensor_enable(s_tsens);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "temperature sensor unavailable: %s", esp_err_to_name(err));
+        s_tsens = NULL;
+        return;
+    }
+    s_tsens_lock = xSemaphoreCreateMutex();
+    float c = 0;
+    if (temperature_sensor_get_celsius(s_tsens, &c) == ESP_OK)
+        ESP_LOGI(TAG, "chip temperature sensor ready: %.1f C", c);
+}
+
+static bool read_chip_temp(float *out)
+{
+    if (!s_tsens)
+        return false;
+    if (s_tsens_lock)
+        xSemaphoreTake(s_tsens_lock, portMAX_DELAY);
+    esp_err_t err = temperature_sensor_get_celsius(s_tsens, out);
+    if (s_tsens_lock)
+        xSemaphoreGive(s_tsens_lock);
+    return err == ESP_OK;
+}
 
 // ---------------------------------------------------------------------------
 // tiny JSON builder
@@ -290,9 +326,16 @@ static void handle_status(airprint_http_t *h)
     jb_str(&b, settings_service_name());
     jb_addf(&b, ",\"reset\":");
     jb_str(&b, reset_reason_str());
-    jb_addf(&b, ",\"epoch\":%ld,\"time_synced\":%s,\"pin_set\":%s,\"mdns\":%s}}", (long)(tsync ? now : 0),
+    float chip_temp = 0;
+    bool has_temp = read_chip_temp(&chip_temp);
+
+    jb_addf(&b, ",\"epoch\":%ld,\"time_synced\":%s,\"pin_set\":%s,\"mdns\":%s", (long)(tsync ? now : 0),
             tsync ? "true" : "false", settings_pin()[0] ? "true" : "false",
             airprint_esp_mdns_ok() ? "true" : "false");
+    if (has_temp)
+        jb_addf(&b, ",\"temp\":%.1f}}", (double)chip_temp);
+    else
+        jb_addf(&b, ",\"temp\":null}}");
 
     send_json(h, "200 OK", buf, b.len);
     free(buf);

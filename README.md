@@ -94,7 +94,7 @@ pio device monitor -p COM6 -b 115200
 |---|---|
 | 打印机 | 状态（就绪 / 打印中… / 打印机未连接 / 未识别的打印机 / 不可用）、设备型号（`EPSON L3150 Series`）、硬件（`USB 0x04B8:0x1143 · epson-l3150`）、AirPrint 名称、当前作业（名称 + 进度%）、送纸器/缺纸排查提示；**打印中会出现「取消当前作业」按钮**，可中途取消 AirPrint 作业或网页测试页 |
 | 网络 | 模式（已连接 / 配网热点（未联网）/ 已联网 + 配网热点）、当前 Wi-Fi SSID、IP 地址、信号（dBm + 档位）、MAC 地址、访问地址、mDNS 广播状态（已发布/未启动） |
-| 系统 | 固件版本 + 构建时间、主机名、运行时间、空闲内存（内部 RAM / PSRAM）、复位原因（上电 / 软件重启 / 看门狗…）、当前时间（NTP 同步后显示，否则提示等待同步） |
+| 系统 | 固件版本 + 构建时间、主机名、运行时间、空闲内存（内部 RAM / PSRAM）、复位原因（上电 / 软件重启 / 看门狗…）、当前时间（NTP 同步后显示，否则提示等待同步）、**芯片温度**（ESP32-S3 内置温度传感器，读的是芯片自身温度而非室温，一般比室温高 10–20 °C；≥70 °C 时标红） |
 
 ### ② 网络（Network）
 
@@ -129,7 +129,7 @@ pio device monitor -p COM6 -b 115200
 
 ## 验证记录（EPSON L3151 实测）
 
-> 以下全部在真机 **EPSON L3151**（USB `04B8:1143`，`L3150 Series`，固件 `ESCPR1`，只认 ESC/P-R）上完成；测试固件 v0.4.0 ~ v0.5.0，板子为 ESP32-S3-N16R8，打印机接板子 `ESP32-OTG` 口。
+> 以下全部在真机 **EPSON L3151**（USB `04B8:1143`，`L3150 Series`，固件 `ESCPR1`，只认 ESC/P-R）上完成；测试固件 v0.4.0 ~ v0.5.1，板子为 ESP32-S3-N16R8，打印机接板子 `ESP32-OTG` 口。
 
 | # | 验证项 | 方法 | 结果 |
 |---|---|---|---|
@@ -145,6 +145,7 @@ pio device monitor -p COM6 -b 115200
 | 10 | **打印记录持久化（v0.5.0）** | AirPrint 作业（`esp32_ipp_test.py`）、网页测试页正常完成、测试页缺纸卡住后中途取消 | ✅ 均自动入「打印记录」：AirPrint→`source=airprint, state=completed, pages=1, dur_ms=28000, name="PC URF test"`；网页测试页→`source=web, state=completed, pages=1, bytes=497769, dur_ms=29238`；取消→`source=web, state=canceled, pages=0` |
 | 11 | **记录分页 / 重启保留 / 清空与 PIN** | `GET /api/history?limit=1&offset=1`；`POST /api/system/reboot` 后再查；设 PIN 后无 PIN / 带 PIN 调 `POST /api/history/clear` | ✅ 分页返回 id=2；重启后 3 条记录（AirPrint+测试页+取消）完整保留；无 PIN 清空返回 HTTP 403 `pin_required`，`?pin=xxxx` 清空成功（`total=0`），随后关闭 PIN |
 | 12 | **「名称」页空白修复（v0.5.0）** | 原状态卡 `span#p-name` 与名称页 `section#p-name` 重名，切换 Tab 只隐藏了 span、section 恒为 `hidden` | ✅ 状态 span 改名 `p-airname`；页面无重复 id、无缺失 id 引用，JS `node --check` 通过 |
+| 13 | **芯片温度（v0.5.1）** | `/api/status` 的 `system.temp` 与状态页「系统 → 芯片温度」；开机日志 | ✅ 日志 `temperature_sensor: Range [-10°C ~ 80°C], error < 1°C`、`chip temperature sensor ready: 44.8 C`；`/api/status` 返回 `"temp":46.8`，页面行 `s-temp` 存在；连续采样稳定在 46.8 °C（芯片 die 温度，高于室温属正常） |
 
 ![L3151 打印出的 ESC/P-R 测试页](docs/images/l3151-escpr-testpage.jpg)
 
@@ -171,10 +172,11 @@ pio device monitor -p COM6 -b 115200
 |---|---|---|
 | v0.4.0 | [`firmware/bin/esp32-epson-airprint-v0.4.0.bin`](firmware/bin/esp32-epson-airprint-v0.4.0.bin) | 首个发布版本（整理后的精简固件：Flash 占用约 26%，仅含 L3151 所需驱动与维护界面） |
 | v0.5.0 | [`firmware/bin/esp32-epson-airprint-v0.5.0.bin`](firmware/bin/esp32-epson-airprint-v0.5.0.bin) | 新增**打印记录**（NVS 持久 50 条 + 网页「打印记录」卡片 + `/api/history`）并修复「名称」页空白；Flash 26.0%、RAM 20.5% |
+| v0.5.1 | [`firmware/bin/esp32-epson-airprint-v0.5.1.bin`](firmware/bin/esp32-epson-airprint-v0.5.1.bin) | 新增**芯片温度**（状态页「系统 → 芯片温度」+ `/api/status` 的 `system.temp`，ESP32-S3 内置温度传感器）；Flash 26.1%、RAM 20.5% |
 
 - 从源码烧录：`pio run -e esp32s3 -t upload --upload-port COMx`
 - 用网页升级：维护页「固件升级（OTA）」直接上传该 `.bin`（双 OTA 分区 + 自动回滚）
-- 用 esptool 烧应用镜像：`esptool.py --chip esp32s3 write_flash 0x20000 firmware/bin/esp32-epson-airprint-v0.5.0.bin`（保留 NVS 设置；首次建议从源码整片烧录）
+- 用 esptool 烧应用镜像：`esptool.py --chip esp32s3 write_flash 0x20000 firmware/bin/esp32-epson-airprint-v0.5.1.bin`（保留 NVS 设置；首次建议从源码整片烧录）
 - v0.1 ~ v0.3 为开发过程版本，未单独留档；自 v0.4.0 起逐版归档。
 
 ## 仓库结构
@@ -201,7 +203,7 @@ esp32-epson-airprint/
 │  ├─ web_maint/index.html   # ★ 维护网页（中/英文），构建时打包成 src/maint_page.h
 │  ├─ tools/                 # 构建前脚本：gen_local_config.py、gen_maint_page.py
 │  ├─ platformio.ini         # PlatformIO 工程（esp32s3 / N16R8）
-│  ├─ CMakeLists.txt         # 固件版本 0.5.0
+│  ├─ CMakeLists.txt         # 固件版本 0.5.1
 │  ├─ partitions.csv         # nvs / otadata / 2×4MB OTA / coredump
 │  ├─ sdkconfig.defaults     # 16MB flash / 8MB Octal PSRAM / 看门狗 / OTA 回滚 / coredump
 │  ├─ .env.example           # 出厂默认配置模板（不要提交 .env）
@@ -225,7 +227,7 @@ esp32-epson-airprint/
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/status` | 全部状态（打印机/网络/系统/当前作业） |
+| GET | `/api/status` | 全部状态（打印机/网络/系统/当前作业）；`system` 含 `version/built/uptime/heap/psram/hostname/service/reset/epoch/time_synced/pin_set/mdns/temp`（`temp` 为芯片温度 °C，不可用为 `null`） |
 | GET | `/api/wifi/scan` | 扫描 2.4G 热点 |
 | POST | `/api/wifi` | 改主网络（表单 `ssid`、`pass`），失败自动回滚 |
 | POST | `/api/wifi/clear` | 清除网络（含备用）并重启进配网模式 |

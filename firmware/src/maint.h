@@ -9,4 +9,7 @@
 
 #include "airprint.h"
 
+// Installs the on-chip temperature sensor (ESP32-S3 internal, die temperature).
+void maint_init(void);
+
 bool maint_http(airprint_http_t *h, const char *method, const char *path);

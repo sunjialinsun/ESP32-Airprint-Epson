@@ -102,7 +102,7 @@ endp / endj / JE          结束页/作业
 | 方法 | 路径 | 返回要点 |
 |---|---|---|
 | GET | `/` | 维护页 HTML |
-| GET | `/api/status` | `wifi{connected,ap,pairing,ssid,cfg_ssid,backup_ssid,ip,rssi,mac,ap_ssid}`、`printer{present,supported,connected,state,busy,message,model,driver,vid,pid,name,device,job{name,state,percent}|null}`、`system{version,built,uptime,heap,psram,hostname,service,reset,epoch,time_synced,pin_set,mdns}` |
+| GET | `/api/status` | `wifi{connected,ap,pairing,ssid,cfg_ssid,backup_ssid,ip,rssi,mac,ap_ssid}`、`printer{present,supported,connected,state,busy,message,model,driver,vid,pid,name,device,job{name,state,percent}|null}`、`system{version,built,uptime,heap,psram,hostname,service,reset,epoch,time_synced,pin_set,mdns,temp}`（`temp` = 芯片温度 °C，不可用为 `null`） |
 | GET | `/api/wifi/scan` | 最多 20 个 2.4G 热点 `[{ssid,rssi,enc}]` |
 | GET | `/api/jobs` | `{ok,jobs:[{id,local,name,state,pages,ended_ago}]}`（RAM 最近的 IPP 作业 + 本地测试页；网页已改用 `/api/history`，此接口兼容保留） |
 | GET | `/api/history?limit=10&offset=0` | 打印记录（NVS 持久，最新在前）：`{ok,total,items:[{id,ts,up,dur_ms,bytes,pages,source,state,name}]}`；`source`: `airprint`/`web`/`btn`，`state`: `completed`/`canceled`/`failed`；`limit` 最大 20，`offset` 翻页 |
@@ -161,6 +161,8 @@ endp / endj / JE          结束页/作业
 
 ---
 
+- **19:24–19:30 v0.5.1（芯片温度）**：`maint_init()` 安装并使能 ESP32-S3 内置温度传感器（`esp_driver_tsens`，`TEMPERATURE_SENSOR_CONFIG_DEFAULT(-10, 80)`；`src/CMakeLists.txt` 加 `REQUIRES esp_driver_tsens`；`main.c` 在 `history_init()` 后调用）；`/api/status` 的 `system` 新增 `temp`（°C，每次请求现测一次；失败 `null`；读取用互斥锁串行化）；状态页「系统」卡新增「芯片温度」行（≥70 °C 标红，中英）。读数是 **芯片 die 温度不是环境温度**。编译：Flash 1,095,207 B（26.1%）、RAM 20.5%（67,104 B）；OTA 9.5 s。实测：日志 `temperature_sensor: Range [-10°C ~ 80°C], error < 1°C`、`chip temperature sensor ready: 44.8 C`；`/api/status` `temp:46.8`，连续采样 46.8 °C。顺手修的：`/api/status` 原 `"mdns":%s}}` 含两个 `}`（system + 外层），拆分加 temp 时少写一个导致 JSON 解析失败，已补成 `}}`。已归档 `firmware/bin/esp32-epson-airprint-v0.5.1.bin`（1,095,616 B，SHA-256 `d4bb0836…`）。
+
 - **19:00–19:10 v0.5.0（打印记录 + 修复名称页）**：新增 `src/history.c/.h`（NVS 50 条）、`airprint_set_job_done_cb()`、`/api/history` 与 `/api/history/clear`、网页「打印记录」卡片（加载更多 / 清空 / 中英），修复「名称」页空白（状态卡 span `p-name` → `p-airname`）。编译：Flash 1,091,283 B（26.0%）、RAM 20.5%（67,080 B）；网页 OTA 刷入（9.6 s）成功。实测：AirPrint 作业 → 记录 `airprint/completed/1p/28s/PC URF test`；网页测试页 → `web/completed/1p/497769B/29.2s`（中途再遇缺纸老毛病卡 80 s，取消 → `web/canceled/0p`）；分页 `limit=1&offset=1` → id=2；重启后 3 条完整保留；PIN=2468 时无 PIN 清空 → 403 `pin_required`，带 PIN 清空成功 → total=0 → 关 PIN。资源：内部 RAM 空闲 128.6 KB（较 v0.4.0 少约 4 KB）、PSRAM 7.91 MB。已归档 `firmware/bin/esp32-epson-airprint-v0.5.0.bin`（1,091,680 B，SHA-256 `8b5d4617…`）。
 
 - **18:06–18:16 固件工程精简（仍为 v0.4.0）与 bin 归档**：`firmware/` 从基于上游整树（13 MB，含 11 MB 上游 docs、Svelte 网页、扫描/WebDAV/OLED/dev 模式、其它品牌驱动、host/工具脚本）精简为仅 L3151 所需（源码 ~580 KB）。重编译通过：Flash 1,085,355 B（25.9%，原 48.5%）、RAM 20.5%；通过网页 OTA 刷入并实测：启动正常、`psram` 空闲从 ~0.5 MB 升到 ~8 MB、`/api/status` 正常、`esp32_ipp_test.py` 提交 URF 作业 21.5 s 完成并实际打印（IPP 0x0000，`job-completed-successfully`）。复验修复点：`gen_maint_page.py` 作为 PlatformIO pre-script 执行时 `__main__` 守卫不成立 → 改为无条件 `main()`。已归档 `firmware/bin/esp32-epson-airprint-v0.4.0.bin`（1,085,760 B，SHA-256 `7d096325...`）+ `SHA256SUMS` + `bin/README.md`；历史 v0.1~v0.3 未留档。根 README、firmware/README.md、PROJECT_NOTES 已同步更新（去掉 Node.js 依赖、新目录树、固件版本与 bin 章节）。
@@ -194,6 +196,7 @@ endp / endj / JE          结束页/作业
 | **v0.5.0 打印记录：网页测试页 + 取消** | `POST /api/printer/testpage` 一次完成；一次缺纸卡住 80 s 后 `POST /api/printer/cancel` | ✅ 完成：`id3 web completed 1p 29238ms 497769B`；取消：`id2 web canceled 0p 131212B`，打印机恢复 idle |
 | **v0.5.0 分页 / 重启保留 / 清空 / PIN** | `limit=1&offset=1`；重启；设 PIN 后无 PIN / 带 PIN 调 `/api/history/clear` | ✅ 分页 id=2；重启 3 条完整；无 PIN 403 `pin_required`；带 PIN 清空 total=0；随后关 PIN |
 | **v0.5.0 名称页修复 / 页面校验** | 抓 `GET /` 检查 id 与 JS | ✅ 无重复 id、无缺失 id 引用、`node --check` 通过；状态页显示 `p-airname`，名称 section 可切换显示（表单由用户目视确认） |
+| **v0.5.1 芯片温度** | `/api/status` + 页面 + 启动日志 | ✅ `"temp":46.8`、日志 `chip temperature sensor ready: 44.8 C`、页面含 `s-temp` 行；连续采样稳定 46.8 °C（8-bit 原始值，约 1 °C 分辨率） |
 
 **尚未真机逐项验证：**
 - 备用 Wi-Fi 的**真实断网自动切换**（手头没有第二台可用 AP，也没有经 API 写无效主网络的入口；逻辑见 §3.4）
@@ -233,6 +236,7 @@ pio device monitor -p COM6 -b 115200   # 串口日志（CH340）
 - **单打印机为主**：上游支持两个 USB 槽，维护页与作业列表只面向打印机 0。
 - **性能**：A4 360 dpi RGB 一页原始 34 MB，RLE 后约 0.5 MB；USB Full Speed 下测试页约 20 s/页，iPhone 多页文档类似量级。只声明 360 dpi。
 - **打印记录范围（v0.5.0）**：只记录经 ESP32 的作业（AirPrint/IPP、网页测试页、按键测试页）；直连 L3151 自身 Wi-Fi（Epson iPrint 等）或 PC USB 直连的打印无法记录。9100 原始端口接收本版未实现。
+- **芯片温度（v0.5.1）**：`system.temp` 是 ESP32-S3 芯片裸片温度（内置传感器，精度约 ±1 °C、分辨率约 1 °C），不是环境温度；WiFi/USB 工作时通常比室温高 10–20 °C，随负载缓慢变化；量程 -10 ~ 80 °C。
 - **2.4 GHz only**（ESP32-S3 与 L3151 都是）。
 - **安全**：面向可信局域网；读接口不鉴权；管理 PIN 可选且明文存 NVS；勿映射公网。
 - **协议健壮性**：ESC/P-R 参数表是 L3150 系列实测调出来的（A4 360 dpi 普通纸边距 3/3/3/14 mm），其它纸张尺寸/写真模式未逐项调；其它型号爱普生喷墨机需要重新验证。

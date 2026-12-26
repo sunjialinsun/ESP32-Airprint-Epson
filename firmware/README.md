@@ -17,7 +17,7 @@ firmware/
 │  ├─ settings.c/.h          NVS 设置（Wi-Fi 主/备、服务名、主机名、管理 PIN；写操作在内部 RAM 任务）
 │  ├─ history.c/.h           打印记录（最近 50 条存 NVS；读/写都走内部 RAM 任务）
 │  ├─ wifi.c/.h              配网 AP + 强制门户 DNS、试连回滚、主备切换、pairing 热点、SNTP 时间
-│  ├─ maint.c/.h             网页维护界面 HTTP API（挂在 80 端口；配合 web_maint/）
+│  ├─ maint.c/.h             网页维护界面 HTTP API（挂在 80 端口；配合 web_maint/）；maint_init() 装内置温度传感器
 │  ├─ airprint_esp.c/.h      IPP/AirPrint 与 USB 打印机接线、mDNS (_ipp._tcp / _universal)
 │  ├─ print_job.c/.h         测试页与驱动握手
 │  ├─ usb_printer.c/.h       USB Host 打印机类（USB OTG 口）
@@ -33,7 +33,7 @@ firmware/
 │  ├─ gen_local_config.py    .env.example + .env → src/local_config.h
 │  └─ gen_maint_page.py      web_maint/index.html → src/maint_page.h
 ├─ platformio.ini            PlatformIO 工程（esp32s3）
-├─ CMakeLists.txt            固件版本号（当前 0.5.0）
+├─ CMakeLists.txt            固件版本号（当前 0.5.1）
 ├─ partitions.csv            nvs / otadata / 2×4MB OTA / coredump
 ├─ sdkconfig.defaults        16MB flash、8MB Octal PSRAM、看门狗、OTA 回滚、coredump
 ├─ .env.example              出厂默认配置模板（Wi-Fi、服务名、主机名、MODE）；不要提交 .env

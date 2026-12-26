@@ -93,6 +93,7 @@ input[type=file]{display:block;width:100%;margin-top:4px;font-size:13px}
     <div class="row"><span data-i18n="sys.mem">内存</span><span id="s-mem">—</span></div>
     <div class="row"><span data-i18n="sys.reset">复位原因</span><span id="s-reset">—</span></div>
     <div class="row"><span data-i18n="sys.time">当前时间</span><span id="s-time">—</span></div>
+    <div class="row"><span data-i18n="sys.temp">芯片温度</span><span id="s-temp">—</span></div>
   </div>
  </section>
 
@@ -222,7 +223,7 @@ zh:{
  'st.title':'打印机','st.status':'状态','st.model':'设备','st.hw':'硬件','st.service':'AirPrint 名称','st.job':'当前作业','st.cancel':'取消当前作业',
  'st.tips':'送纸器/缺纸提示：请检查进纸托盘与卡纸，或关机重开打印机后再试（本机送纸器为老毛病）。',
  'net.title':'网络','net.mode':'模式','net.ssid':'Wi-Fi','net.ip':'IP 地址','net.rssi':'信号','net.mac':'MAC 地址','net.url':'访问地址','net.mdns':'mDNS 广播',
- 'sys.title':'系统','sys.fw':'固件','sys.host':'主机名','sys.up':'运行时间','sys.mem':'内存','sys.reset':'复位原因','sys.time':'当前时间',
+ 'sys.title':'系统','sys.fw':'固件','sys.host':'主机名','sys.up':'运行时间','sys.mem':'内存','sys.reset':'复位原因','sys.time':'当前时间','sys.temp':'芯片温度',
  'nw.title':'当前网络','nw.mode':'模式','nw.ssid':'Wi-Fi','nw.ip':'IP','nw.backup':'备用网络',
  'wf.title':'连接 Wi-Fi（只能 2.4GHz）','wf.scan':'扫描附近 Wi-Fi','wf.ssid':'Wi-Fi 名称（SSID）','wf.pass':'密码','wf.show':'显示密码','wf.save':'保存并连接',
  'wf.hint':'连接测试最多约 25 秒；失败会自动恢复原来的网络配置。','wf.clear':'清除网络配置',
@@ -290,7 +291,7 @@ en:{
  'st.title':'Printer','st.status':'Status','st.model':'Device','st.hw':'Hardware','st.service':'AirPrint name','st.job':'Current job','st.cancel':'Cancel current job',
  'st.tips':'Feeder / no-paper tip: check the input tray and for jammed paper, or power-cycle the printer and retry (this unit has a known feeder issue).',
  'net.title':'Network','net.mode':'Mode','net.ssid':'Wi-Fi','net.ip':'IP address','net.rssi':'Signal','net.mac':'MAC address','net.url':'Web address','net.mdns':'mDNS',
- 'sys.title':'System','sys.fw':'Firmware','sys.host':'Host name','sys.up':'Uptime','sys.mem':'Memory','sys.reset':'Reset reason','sys.time':'Current time',
+ 'sys.title':'System','sys.fw':'Firmware','sys.host':'Host name','sys.up':'Uptime','sys.mem':'Memory','sys.reset':'Reset reason','sys.time':'Current time','sys.temp':'Chip temperature',
  'nw.title':'Current network','nw.mode':'Mode','nw.ssid':'Wi-Fi','nw.ip':'IP','nw.backup':'Backup network',
  'wf.title':'Connect Wi-Fi (2.4 GHz only)','wf.scan':'Scan nearby Wi-Fi','wf.ssid':'Wi-Fi name (SSID)','wf.pass':'Password','wf.show':'Show password','wf.save':'Save and connect',
  'wf.hint':'The connection test takes up to about 25 s; on failure the previous network is restored.','wf.clear':'Clear network settings',
@@ -475,6 +476,11 @@ function render(){
     var d=new Date(y.epoch*1000);
     $('s-time').textContent=d.toLocaleString(lang==='zh'?'zh-CN':'en-US',{hour12:false});
   }else $('s-time').textContent=t('time.wait');
+  if(y.temp===null||y.temp===undefined){$('s-temp').textContent='—';$('s-temp').style.color='';}
+  else{
+    $('s-temp').textContent=(Math.round(y.temp*10)/10)+' °C';
+    $('s-temp').style.color=(y.temp>=70?'var(--err)':'');
+  }
   // net tab fields
   $('n-mode').textContent=w.ap?t(w.connected?'mode.pair':'mode.ap'):(w.connected?t('mode.ok'):t('mode.off'));
   $('n-ssid').textContent=w.ssid||('—');

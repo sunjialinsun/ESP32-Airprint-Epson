@@ -26,6 +26,7 @@
 #include "debug.h"
 #include "history.h"
 #include "local_config.h"
+#include "maint.h"
 #include "print_job.h"
 #include "settings.h"
 #include "sdkconfig.h"
@@ -273,6 +274,7 @@ void app_main(void)
     debug_log_start(64 * 1024);     // RAM log ring: always on (web UI /api/log); the stream server stays debug-only
     settings_init();
     history_init();
+    maint_init();                   // on-chip temperature sensor (chip die temperature)
     ESP_ERROR_CHECK(status_led_init());
     status_led_set(LED_NO_WIFI);
     ESP_ERROR_CHECK(usb_printer_start(on_printer, print_job_accept));
