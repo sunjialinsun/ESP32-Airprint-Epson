@@ -9,7 +9,7 @@
 | 项 | 事实 |
 |---|---|
 | 开发板 | **ESP32-S3-N16R8 双 Type-C 开发板**（16 MB Flash、8 MB Octal PSRAM、WS2812=GPIO48、BOOT=GPIO0） |
-| 两个 Type-C | `ESP32-OTG`：GPIO19/20 原生 USB（Host 接打印机）；`USB转串口`：CH340C（烧录 / 日志，COMx） |
+| 两个 Type-C | `ESP32-OTG`：GPIO19/20 原生 USB（Host 接打印机，**不对外供电**）；`USB转串口`：CH340C（烧录 / 日志，COMx），**日常还要接 5V USB 电源给板子供电**（打印机自己接市电） |
 | 打印机 | **EPSON L3151**（USB 报告 `EPSON L3150 Series`），`VID 0x04B8 / PID 0x1143`，复合设备：MI_00 扫描仪、MI_01 USB Printing (07/01/02)、MI_02 Utility |
 | 1284 Device ID | `MFG:EPSON;CMD:ESCPL2,BDC,D4,D4PX,ESCPR1,END4,GENEP;MDL:L3150 Series;CLS:PRINTER;DES:EPSON L3150 Series;...` |
 | 打印机接口 | Bulk OUT `0x04` / Bulk IN `0x85`（Full Speed） |
@@ -217,7 +217,7 @@ pio device monitor -p COM6 -b 115200   # 串口日志（CH340）
 ## 8. 已知限制
 
 - **送纸器**：本机 L3151 有机械老毛病（偶发 feeder 故障、首页顶部边框缺几毫米），非固件问题；网页已加提示。
-- **墨量**：L3151 不通过该 USB 接口上报墨量，界面不做假数据。
+- **墨量**：L3151 为无屏基础款、没有墨量传感器，爱普生官方说明这类机型没有可显示的墨量百分比（要确认余量只能目视墨仓刻度）；软件里即使有也只是按耗墨估算的值。界面不显示、不做假数据。
 - **扫描**：不做；MI_00 扫描仪接口未驱动（上游 Canon 扫描功能保留给其它机型）。
 - **单打印机为主**：上游支持两个 USB 槽，维护页与作业列表只面向打印机 0。
 - **性能**：A4 360 dpi RGB 一页原始 34 MB，RLE 后约 0.5 MB；USB Full Speed 下测试页约 20 s/页，iPhone 多页文档类似量级。只声明 360 dpi。
