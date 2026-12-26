@@ -45,10 +45,12 @@ button.danger{background:var(--err)}
 .chk input{width:auto}
 .log{margin:10px 0 0;padding:10px;max-height:46vh;overflow:auto;border-radius:8px;background:#111827;color:#d1fae5;font:11px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre-wrap;word-break:break-all}
 .log .le{color:#fca5a5}.log .lw{color:#fcd34d}.log .lh{color:#93c5fd}.log .ld{color:#9ca3af}
-.jobs .job{display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--line);font-size:13px}
+.jobs .job{padding:8px 0;border-bottom:1px solid var(--line);font-size:13px}
 .jobs .job:last-child{border-bottom:0}
-.jobs .job b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.jobs .job span{flex:none;color:var(--mut)}
+.jobs .job .t{display:flex;justify-content:space-between;gap:8px}
+.jobs .job .t b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jobs .job .t span{flex:none;color:var(--mut)}
+.jobs .job .m{margin-top:2px;font-size:12px;color:var(--mut)}
 .jobs .empty{font-size:13px;color:var(--mut)}
 input[type=file]{display:block;width:100%;margin-top:4px;font-size:13px}
 </style>
@@ -68,7 +70,7 @@ input[type=file]{display:block;width:100%;margin-top:4px;font-size:13px}
     <div class="row"><span data-i18n="st.status">状态</span><span id="p-state" class="big">—</span></div>
     <div class="row"><span data-i18n="st.model">设备</span><span id="p-model">—</span></div>
     <div class="row"><span data-i18n="st.hw">硬件</span><span id="p-hw">—</span></div>
-    <div class="row"><span data-i18n="st.service">AirPrint 名称</span><span id="p-name">—</span></div>
+    <div class="row"><span data-i18n="st.service">AirPrint 名称</span><span id="p-airname">—</span></div>
     <div class="row"><span data-i18n="st.job">当前作业</span><span id="p-job">—</span></div>
     <div class="hint" id="p-hint"></div>
     <div class="hint" data-i18n="st.tips">送纸器/缺纸提示：请检查进纸托盘与卡纸，或关机重开打印机后再试（本机送纸器为老毛病）。</div>
@@ -157,9 +159,14 @@ input[type=file]{display:block;width:100%;margin-top:4px;font-size:13px}
     <div class="msg" id="m-test"></div>
     <div class="msg" id="m-recheck"></div>
   </div>
-  <div class="card"><h2 data-i18n="mt.jobs">最近作业</h2>
-    <div id="jobs-list" class="jobs"><div class="empty">—</div></div>
-    <div class="hint" data-i18n="mt.jobshint">最近 10 条打印作业（iPhone 隔空打印 / 网页测试页）。</div>
+  <div class="card"><h2 data-i18n="mt.hist">打印记录</h2>
+    <div id="hist-list" class="jobs"><div class="empty">—</div></div>
+    <div class="btnrow" style="margin-top:10px">
+      <button class="btn gray" id="b-histmore" type="button" data-i18n="mt.more">加载更多</button>
+      <button class="btn gray" id="b-histclear" type="button" data-i18n="mt.clear">清空记录</button>
+    </div>
+    <div class="msg" id="m-hist"></div>
+    <div class="hint" data-i18n="mt.histhint">保留最近 50 条打印记录（AirPrint / 网页测试页 / 按键测试页），重启后仍保留。</div>
   </div>
   <div class="card"><h2 data-i18n="mt.log">运行日志</h2>
     <div class="btnrow">
@@ -227,8 +234,11 @@ zh:{
  'nm.title':'AirPrint 服务器名称','nm.svc':'服务名称（显示在 iPhone 打印列表里）','nm.host':'主机名（仅小写字母、数字、连字符）',
  'nm.hint1':'访问地址：http://<主机名>.local/','nm.save':'保存','nm.def':'恢复默认名称',
  'nm.hint2':'保存后立即生效；iPhone 可能需等约 1 分钟或重新打开 Wi-Fi 才看到新名称。',
- 'mt.title':'打印机检测','mt.test':'打印测试页','mt.recheck':'重新检测 USB','mt.jobs':'最近作业',
- 'mt.jobshint':'最近 10 条打印作业（iPhone 隔空打印 / 网页测试页）。',
+ 'mt.title':'打印机检测','mt.test':'打印测试页','mt.recheck':'重新检测 USB','mt.hist':'打印记录',
+ 'mt.more':'加载更多','mt.clear':'清空记录',
+ 'mt.histhint':'保留最近 50 条打印记录（AirPrint / 网页测试页 / 按键测试页），重启后仍保留。',
+ 'hs.air':'AirPrint','hs.web':'网页测试页','hs.btn':'按键测试页','hs.other':'其他',
+ 'hist.empty':'暂无打印记录','hist.confirmClear':'清空全部打印记录？','hist.cleared':'打印记录已清空','hist.fail':'操作失败：',
  'mt.log':'运行日志','mt.refresh':'刷新日志','mt.copy':'复制','mt.dl':'下载 .txt','mt.loginit':'点击“刷新日志”查看最近约 12 KB 的设备日志',
  'ot.title':'固件升级（OTA）','ot.file':'选择固件文件 firmware.bin','ot.send':'上传并升级',
  'ot.hint':'升级完成后设备会自动重启，Wi-Fi 与名称配置保留。上传期间请勿断电、勿打印；文件无效时不会切换固件。',
@@ -292,8 +302,11 @@ en:{
  'nm.title':'AirPrint server name','nm.svc':'Service name (shown in the iPhone print list)','nm.host':'Host name (lowercase letters, digits, hyphen)',
  'nm.hint1':'Web address: http://<hostname>.local/','nm.save':'Save','nm.def':'Restore default names',
  'nm.hint2':'Takes effect immediately; the iPhone may need about a minute or a Wi-Fi off/on to show the new name.',
- 'mt.title':'Printer checks','mt.test':'Print test page','mt.recheck':'Recheck USB','mt.jobs':'Recent jobs',
- 'mt.jobshint':'Last 10 print jobs (iPhone AirPrint / web test pages).',
+ 'mt.title':'Printer checks','mt.test':'Print test page','mt.recheck':'Recheck USB','mt.hist':'Print history',
+ 'mt.more':'Show more','mt.clear':'Clear history',
+ 'mt.histhint':'Last 50 print jobs (AirPrint / web test page / button test page); kept across reboots.',
+ 'hs.air':'AirPrint','hs.web':'Web test page','hs.btn':'Button test page','hs.other':'Other',
+ 'hist.empty':'No print history yet','hist.confirmClear':'Clear the whole print history?','hist.cleared':'Print history cleared','hist.fail':'Failed: ',
  'mt.log':'Log','mt.refresh':'Refresh log','mt.copy':'Copy','mt.dl':'Download .txt','mt.loginit':'Tap "Refresh log" to see the last ~12 KB of device log',
  'ot.title':'Firmware update (OTA)','ot.file':'Choose firmware file firmware.bin','ot.send':'Upload and update',
  'ot.hint':'The device restarts after a successful update; Wi-Fi and name settings are kept. Do not cut power or print during upload; an invalid file is rejected.',
@@ -436,7 +449,7 @@ function render(){
   $('p-state').textContent=st;
   $('p-model').textContent=p.model||'—';
   $('p-hw').textContent=p.vid?('USB 0x'+(('0000'+p.vid.toString(16)).slice(-4))+':0x'+(('0000'+p.pid.toString(16)).slice(-4))+(p.driver?' · '+p.driver:'')):'—';
-  $('p-name').textContent=p.name||'—';
+  $('p-airname').textContent=p.name||'—';
   var job='—';
   if(p.job&&p.job.state==='processing'){
     job=(p.job.name||t('st.printing'))+(p.job.percent>=0?'  '+p.job.percent+'%':'');
@@ -642,20 +655,77 @@ function agoTxt(s){
   if(s<86400)return t('j.hour',Math.floor(s/3600));
   return t('j.day',Math.floor(s/86400));
 }
-function refreshJobs(){
-  api('/api/jobs').then(function(r){
-    if(!r||!r.ok)return;
-    var box=$('jobs-list');
-    if(!r.jobs||!r.jobs.length){box.innerHTML='<div class="empty">'+t('j.empty')+'</div>';return;}
-    box.innerHTML='';
-    r.jobs.forEach(function(j){
-      var d=document.createElement('div'); d.className='job';
-      var n=document.createElement('b'); n.textContent=(j.local?'':('#'+j.id+' '))+(j.local?t('j.local'):(j.name||'Untitled'));
-      var s=document.createElement('span'); s.textContent=jobState(j.state)+' · '+(j.pages||0)+' '+t('j.pages')+' · '+agoTxt(j.ended_ago);
-      d.appendChild(n); d.appendChild(s); box.appendChild(d);
-    });
-  }).catch(function(){});
+// print history (persistent, /api/history)
+var histItems=[], histTotal=0, histLoading=false;
+function srcTxt(s){
+  var m={airprint:'hs.air',web:'hs.web',btn:'hs.btn'};
+  return t(m[s]||'hs.other');
 }
+function fmtDur(ms){
+  var s=Math.round(ms/1000);
+  if(s<60)return s+' s';
+  var m=Math.floor(s/60);
+  return m+'m '+('0'+(s%60)).slice(-2)+'s';
+}
+function fmtBytes(n){
+  if(n>=1048576)return (n/1048576).toFixed(1)+' MB';
+  if(n>=1024)return Math.round(n/1024)+' KB';
+  return n+' B';
+}
+function histWhen(h){
+  if(h.ts){
+    var d=new Date(h.ts*1000);
+    return (d.getMonth()+1)+'-'+d.getDate()+' '+('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2);
+  }
+  var up=S?S.system.uptime:0;
+  return agoTxt(Math.max(0,up-(h.up||0)));
+}
+function renderHist(){
+  var box=$('hist-list');
+  if(!histItems.length){box.innerHTML='<div class="empty">'+t('hist.empty')+'</div>';}
+  else{
+    box.innerHTML='';
+    histItems.forEach(function(h){
+      var w=document.createElement('div'); w.className='job';
+      var top=document.createElement('div'); top.className='t';
+      var b=document.createElement('b');
+      b.textContent='#'+h.id+' '+((h.source==='airprint'&&h.name)?h.name:srcTxt(h.source));
+      var sp=document.createElement('span'); sp.textContent=histWhen(h);
+      top.appendChild(b); top.appendChild(sp);
+      var m=document.createElement('div'); m.className='m';
+      var parts=[];
+      if(h.source==='airprint'&&h.name)parts.push(srcTxt(h.source));
+      parts.push(jobState(h.state));
+      if(h.pages)parts.push(h.pages+' '+t('j.pages'));
+      if(h.dur_ms)parts.push(fmtDur(h.dur_ms));
+      if(h.bytes)parts.push(fmtBytes(h.bytes));
+      m.textContent=parts.join(' · ');
+      w.appendChild(top); w.appendChild(m); box.appendChild(w);
+    });
+  }
+  $('b-histmore').classList.toggle('hidden',histItems.length>=histTotal||histTotal===0);
+}
+function loadHist(reset){
+  if(histLoading)return;
+  histLoading=true;
+  var off=reset?0:histItems.length;
+  api('/api/history?limit=10&offset='+off).then(function(r){
+    if(!r||!r.ok)return;
+    if(reset)histItems=[];
+    histTotal=r.total||0;
+    (r.items||[]).forEach(function(x){histItems.push(x);});
+    renderHist();
+  }).catch(function(){}).then(function(){histLoading=false;});
+}
+function refreshJobs(){ loadHist(true); }
+$('b-histmore').addEventListener('click',function(){ loadHist(false); });
+$('b-histclear').addEventListener('click',function(){
+  if(!confirm(t('hist.confirmClear')))return;
+  api('/api/history/clear',{method:'POST'}).then(function(r){
+    if(r&&r.ok){histItems=[];histTotal=0;renderHist();toast('m-hist',t('hist.cleared'),'ok');}
+    else toast('m-hist',t('hist.fail')+((r&&r.error)||''),'err');
+  }).catch(function(){toast('m-hist',t('common.reqfail'),'err');});
+});
 // log
 var logText='';
 function renderLog(txt){

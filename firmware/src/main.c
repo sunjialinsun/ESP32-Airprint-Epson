@@ -24,6 +24,7 @@
 #include "freertos/task.h"
 #include "airprint_esp.h"
 #include "debug.h"
+#include "history.h"
 #include "local_config.h"
 #include "print_job.h"
 #include "settings.h"
@@ -98,6 +99,8 @@ static void print_task(void *arg)
     esp_err_t err = print_job_test_page(slot, false, print_job_default_dpi(slot), &st);
     ESP_LOGI(TAG, "print job finished: %s, %lu bytes in %lu ms", esp_err_to_name(err), (unsigned long)st.bytes,
              (unsigned long)st.ms);
+    history_add(HIST_SRC_BTN_TEST, err == ESP_OK ? HIST_DONE : HIST_FAILED, "", err == ESP_OK ? 1 : 0, st.bytes,
+                st.ms);
     s_busy = false;
     if (err != ESP_OK) {
         s_showing_error = true;
@@ -269,6 +272,7 @@ void app_main(void)
     bool debug = strcmp(MODE, "debug") == 0;
     debug_log_start(64 * 1024);     // RAM log ring: always on (web UI /api/log); the stream server stays debug-only
     settings_init();
+    history_init();
     ESP_ERROR_CHECK(status_led_init());
     status_led_set(LED_NO_WIFI);
     ESP_ERROR_CHECK(usb_printer_start(on_printer, print_job_accept));

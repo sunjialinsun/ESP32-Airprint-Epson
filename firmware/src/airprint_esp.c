@@ -20,6 +20,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "history.h"
 #include "maint.h"
 #include "mdns.h"
 #include "print_job.h"
@@ -543,6 +544,16 @@ static void slot_init(slot_t *s, int slot)
     update_identity(s);
 }
 
+// An IPP job finished: queue a print-history record (history_add never
+// touches flash on this thread).
+static void on_ipp_job_done(const airprint_job_done_t *j)
+{
+    uint8_t st = !strcmp(j->state, "completed") ? HIST_DONE : !strcmp(j->state, "canceled") ? HIST_CANCELED : HIST_FAILED;
+    long dur = j->ended >= j->started ? (long)(j->ended - j->started) : 0;
+    history_add(HIST_SRC_AIRPRINT, st, j->name, j->pages, (uint32_t)(j->bytes > 0 ? j->bytes : 0),
+                (uint32_t)(dur > 4000000 ? 4000000 : dur) * 1000);
+}
+
 esp_err_t airprint_esp_start(const char *hostname, void (*on_job_state)(bool printing))
 {
     s_on_job_state = on_job_state;
@@ -553,6 +564,7 @@ esp_err_t airprint_esp_start(const char *hostname, void (*on_job_state)(bool pri
     ESP_LOGI(TAG, "printer driver: %s (%s)", s_slots[0].cfg.driver->id, s_slots[0].cfg.make_model);
 
     airprint_config_t *cfg = &s_slots[0].cfg;
+    airprint_set_job_done_cb(on_ipp_job_done);
     if (airprint_start(cfg) != 0)
         return ESP_FAIL;
     s_nslots = 1;

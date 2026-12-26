@@ -104,7 +104,8 @@ endp / endj / JE          结束页/作业
 | GET | `/` | 维护页 HTML |
 | GET | `/api/status` | `wifi{connected,ap,pairing,ssid,cfg_ssid,backup_ssid,ip,rssi,mac,ap_ssid}`、`printer{present,supported,connected,state,busy,message,model,driver,vid,pid,name,device,job{name,state,percent}|null}`、`system{version,built,uptime,heap,psram,hostname,service,reset,epoch,time_synced,pin_set,mdns}` |
 | GET | `/api/wifi/scan` | 最多 20 个 2.4G 热点 `[{ssid,rssi,enc}]` |
-| GET | `/api/jobs` | `{ok,jobs:[{id,local,name,state,pages,ended_ago}]}`（IPP 作业 + 本地测试页，按运行中→最近结束排序，最多 10 条） |
+| GET | `/api/jobs` | `{ok,jobs:[{id,local,name,state,pages,ended_ago}]}`（RAM 最近的 IPP 作业 + 本地测试页；网页已改用 `/api/history`，此接口兼容保留） |
+| GET | `/api/history?limit=10&offset=0` | 打印记录（NVS 持久，最新在前）：`{ok,total,items:[{id,ts,up,dur_ms,bytes,pages,source,state,name}]}`；`source`: `airprint`/`web`/`btn`，`state`: `completed`/`canceled`/`failed`；`limit` 最大 20，`offset` 翻页 |
 | GET | `/api/log` | `{ok,bytes,text}` 最近约 12 KB 日志（JSON 转义） |
 
 **写接口（`POST`；启用管理 PIN 后全部需 `?pin=xxxx`，`/api/pin` 除外，否则 403 `{"ok":false,"error":"需要管理 PIN","pin_required":true}`）**
@@ -117,9 +118,10 @@ endp / endj / JE          结束页/作业
 | `/api/wifi/backup` | `ssid`,`pass`（ssid 空=清除） | 保存备用网络（不试连） |
 | `/api/settings` | `service`,`host` | 改服务名/主机名，NVS 持久化并立即重播 mDNS + 更新 DHCP 主机名 |
 | `/api/settings/defaults` | — | 恢复 `.env` 默认名称 |
-| `/api/printer/testpage` | — | 同步打印测试页（约 20 s），返回 `{ok,bytes,ms,dpi}`；记录进最近作业（`local:true`） |
+| `/api/printer/testpage` | — | 同步打印测试页（约 20 s），返回 `{ok,bytes,ms,dpi}`；记入打印记录（`source=web`） |
 | `/api/printer/cancel` | — | 先尝试取消 IPP 作业；没有则取消本地测试页（`usb_printer_cancel`） |
 | `/api/printer/recheck` | — | 重新读取 USB 设备信息 + `GET_PORT_STATUS`：`{ok,connected,vid,pid,supported,product,port_status,paper_empty,selected,no_error}`；忙时拒绝 |
+| `/api/history/clear` | — | 清空打印记录（同步等内部 RAM worker 擦完 NVS 再返回）；恢复出厂也会清空 |
 | `/api/system/reboot` | — | 回响应后 350 ms 重启 |
 | `/api/system/factory-reset` | `confirm=RESET` | 清空 NVS 全部设置（含 PIN/备用）→ 进配网 AP 重启 |
 | `/api/pin` | `old`,`new`（new 空=关闭） | 校验旧 PIN，新 PIN 4–8 位数字；响应 `{ok,pin_set}` |
@@ -155,14 +157,17 @@ endp / endj / JE          结束页/作业
 8. **mDNS 改名**：`airprint_esp_names_changed()` 需拿 `s_identity_lock`，先改 hostname/instance 再 `update_identity` 全槽 + `mdns_service_remove_all()` + `announce()`。实测 `_universal._sub._ipp._tcp` 与 SRV 立即变更。
 9. **Series 名称**：mDNS 实例名与 IPP printer-name 都取 `settings_service_name()`（默认 `EPSON L3151 (ESP32)`）；主机名默认 `l3151-print`。
 10. **上游无关部分组成已移除**（整理时）：上游 Svelte 网页 `web/`、扫描仪（eSCL）、WebDAV、OLED、`MODE=dev`、其它品牌驱动（Canon/HP/Brother/Kyocera）、host 测试桩、上游文档/工具脚本全部删除；固件只保留本项目需要的 AirPrint 核心 + USB Host + Epson 驱动 + 维护界面。维护页是 `web_maint/` 单文件，构建不再需要 Node.js。
+11. **打印记录（v0.5.0）**：`src/history.c` 在 NVS 命名空间 `hist` 存最近 50 条已结束作业（`nid` 计数 + `r00..r49` 环形，每条 blob 64 B）。**NVS 的读和写都会经 `esp_flash_read/esp_flash_write` 关 cache**，因此**读也必须**在内部 RAM 栈的 `hist_wr` 任务里做：HTTP 线程栈在 PSRAM，第一版直接从 HTTP 线程 `nvs_open/nvs_get_u32` 读触发 `assert(esp_ptr_in_dram(sp))` panic（回溯 `spi_flash_disable_interrupts_caches_and_other_cpu ← esp_flash_read ← nvs_get_u32 ← history_list`）。`history_list()` 用互斥锁 + 信号量把读请求交给 worker；写入用队列（满则丢并告警）。`airprint.c` 新增 `airprint_set_job_done_cb()`（在 `job_finish()` 内持 `s_lock` 回调，回调只入队）；网页/按键测试页分别在 `maint.c` / `main.c` 调 `history_add()`；恢复出厂调 `history_clear()`（同步等擦除）。网页「打印记录」卡片每页 10 条拉 `/api/history`。
 
 ---
+
+- **19:00–19:10 v0.5.0（打印记录 + 修复名称页）**：新增 `src/history.c/.h`（NVS 50 条）、`airprint_set_job_done_cb()`、`/api/history` 与 `/api/history/clear`、网页「打印记录」卡片（加载更多 / 清空 / 中英），修复「名称」页空白（状态卡 span `p-name` → `p-airname`）。编译：Flash 1,091,283 B（26.0%）、RAM 20.5%（67,080 B）；网页 OTA 刷入（9.6 s）成功。实测：AirPrint 作业 → 记录 `airprint/completed/1p/28s/PC URF test`；网页测试页 → `web/completed/1p/497769B/29.2s`（中途再遇缺纸老毛病卡 80 s，取消 → `web/canceled/0p`）；分页 `limit=1&offset=1` → id=2；重启后 3 条完整保留；PIN=2468 时无 PIN 清空 → 403 `pin_required`，带 PIN 清空成功 → total=0 → 关 PIN。资源：内部 RAM 空闲 128.6 KB（较 v0.4.0 少约 4 KB）、PSRAM 7.91 MB。已归档 `firmware/bin/esp32-epson-airprint-v0.5.0.bin`（1,091,680 B，SHA-256 `8b5d4617…`）。
 
 - **18:06–18:16 固件工程精简（仍为 v0.4.0）与 bin 归档**：`firmware/` 从基于上游整树（13 MB，含 11 MB 上游 docs、Svelte 网页、扫描/WebDAV/OLED/dev 模式、其它品牌驱动、host/工具脚本）精简为仅 L3151 所需（源码 ~580 KB）。重编译通过：Flash 1,085,355 B（25.9%，原 48.5%）、RAM 20.5%；通过网页 OTA 刷入并实测：启动正常、`psram` 空闲从 ~0.5 MB 升到 ~8 MB、`/api/status` 正常、`esp32_ipp_test.py` 提交 URF 作业 21.5 s 完成并实际打印（IPP 0x0000，`job-completed-successfully`）。复验修复点：`gen_maint_page.py` 作为 PlatformIO pre-script 执行时 `__main__` 守卫不成立 → 改为无条件 `main()`。已归档 `firmware/bin/esp32-epson-airprint-v0.4.0.bin`（1,085,760 B，SHA-256 `7d096325...`）+ `SHA256SUMS` + `bin/README.md`；历史 v0.1~v0.3 未留档。根 README、firmware/README.md、PROJECT_NOTES 已同步更新（去掉 Node.js 依赖、新目录树、固件版本与 bin 章节）。
 
 ## 6. 实测记录
 
-固件版本 0.1→0.4.0 均通过 PlatformIO（`pio run -e esp32s3 -t upload --upload-port COM6`，CH340 口）烧录；16 MB Flash 占用约 48%，内部 RAM 约 26%。
+固件版本 0.1→0.4.0 通过 PlatformIO（`pio run -e esp32s3 -t upload --upload-port COM6`，CH340 口）烧录，0.4.0 起精简版与 0.5.0 通过网页 OTA 刷入；精简后 Flash 占用约 26%、内部 RAM 约 20.5%。
 
 | 测试 | 结果 |
 |---|---|
@@ -185,12 +190,17 @@ endp / endj / JE          结束页/作业
 | 备用 Wi-Fi 保存/重启持久/清除 | ✅ 状态 `backup_ssid` 正确，日志 `wifi configured + backup` |
 | SNTP / mDNS / 系统信息 | ✅ `time_synced=true`、`mdns=true`、reset=上电、MAC 显示 |
 | **固件目录精简后复测**（v0.4.0 slim） | 网页 OTA 刷入精简版 → IPP URF 测试页 | ✅ 21.5 s 完成并实际打印；PSRAM 空闲 ~8 MB、mDNS=true、驱动 epson-l3150 |
+| **v0.5.0 打印记录：AirPrint** | `esp32_ipp_test.py` 作业完成 → `GET /api/history`；重启再查 | ✅ `id1 source=airprint state=completed pages=1 dur_ms=28000 bytes=4339 name="PC URF test"`；重启保留 |
+| **v0.5.0 打印记录：网页测试页 + 取消** | `POST /api/printer/testpage` 一次完成；一次缺纸卡住 80 s 后 `POST /api/printer/cancel` | ✅ 完成：`id3 web completed 1p 29238ms 497769B`；取消：`id2 web canceled 0p 131212B`，打印机恢复 idle |
+| **v0.5.0 分页 / 重启保留 / 清空 / PIN** | `limit=1&offset=1`；重启；设 PIN 后无 PIN / 带 PIN 调 `/api/history/clear` | ✅ 分页 id=2；重启 3 条完整；无 PIN 403 `pin_required`；带 PIN 清空 total=0；随后关 PIN |
+| **v0.5.0 名称页修复 / 页面校验** | 抓 `GET /` 检查 id 与 JS | ✅ 无重复 id、无缺失 id 引用、`node --check` 通过；状态页显示 `p-airname`，名称 section 可切换显示（表单由用户目视确认） |
 
 **尚未真机逐项验证：**
 - 备用 Wi-Fi 的**真实断网自动切换**（手头没有第二台可用 AP，也没有经 API 写无效主网络的入口；逻辑见 §3.4）
 - 空闲长按 BOOT 5 秒开配对热点（代码已编入，未手动按过）
 - 英文界面目视效果（JS 通过语法与 id 引用校验）
 - 更深的光栅内容（照片、多页文档、双面）仅 iPhone 的 7 页文档作业间接验证
+- v0.5.0：BOOT 双击测试页写入打印记录（代码已接 `HIST_SRC_BTN_TEST`，未实按 BOOT）；50 条满环回绕（只测了 3 条）；「名称」页与「打印记录」卡片在手机上的目视效果
 
 ---
 
@@ -222,6 +232,7 @@ pio device monitor -p COM6 -b 115200   # 串口日志（CH340）
 - **扫描**：不做；MI_00 扫描仪接口未驱动，扫描组件与 eSCL 广播已从固件移除。
 - **单打印机为主**：上游支持两个 USB 槽，维护页与作业列表只面向打印机 0。
 - **性能**：A4 360 dpi RGB 一页原始 34 MB，RLE 后约 0.5 MB；USB Full Speed 下测试页约 20 s/页，iPhone 多页文档类似量级。只声明 360 dpi。
+- **打印记录范围（v0.5.0）**：只记录经 ESP32 的作业（AirPrint/IPP、网页测试页、按键测试页）；直连 L3151 自身 Wi-Fi（Epson iPrint 等）或 PC USB 直连的打印无法记录。9100 原始端口接收本版未实现。
 - **2.4 GHz only**（ESP32-S3 与 L3151 都是）。
 - **安全**：面向可信局域网；读接口不鉴权；管理 PIN 可选且明文存 NVS；勿映射公网。
 - **协议健壮性**：ESC/P-R 参数表是 L3150 系列实测调出来的（A4 360 dpi 普通纸边距 3/3/3/14 mm），其它纸张尺寸/写真模式未逐项调；其它型号爱普生喷墨机需要重新验证。
@@ -236,14 +247,15 @@ pio device monitor -p COM6 -b 115200   # 串口日志（CH340）
 
 *新增（本项目代码）：*
 - `src/settings.c/.h` — NVS 设置（Wi-Fi 主/备、服务名、主机名、管理 PIN）
+- `src/history.c/.h` — 打印记录（NVS 持久 50 条；NVS 读/写统一由内部 RAM worker 执行）
 - `src/maint.c/.h` + `web_maint/index.html` + `tools/gen_maint_page.py` — 网页维护界面与 API
 - `src/crc32.h` — 小型 CRC-32（UUID 标签、dry-run 校验）
 - `components/printers/epson_escpr.c` — ★ Epson L3150 系列 ESC/P-R 驱动
 - `firmware/bin/` — 各版本编译好的 `.bin` 与 `SHA256SUMS`
 
 *修改：*
-- `CMakeLists.txt`（版本 0.4.0）、`platformio.ini`（仅保留 esp32s3 env，pre 脚本 gen_local_config.py + gen_maint_page.py）
-- `components/airprint/airprint.c`、`include/airprint.h`（新增 `airprint_cancel_active()`、`airprint_get_jobs()`）
+- `CMakeLists.txt`（版本 0.5.0）、`platformio.ini`（仅保留 esp32s3 env，pre 脚本 gen_local_config.py + gen_maint_page.py）
+- `components/airprint/airprint.c`、`include/airprint.h`（新增 `airprint_cancel_active()`、`airprint_get_jobs()`、`airprint_set_job_done_cb()`）
 - `components/printers/printers.c`、`components/printers/CMakeLists.txt`（只注册 `epson_l3150_driver`）
 - `src/main.c`（去扫描/OLED/WebDAV；BOOT：双击测试页 / 打印中长按 2s 取消 / 空闲长按 5s 开配网热点）
 - `src/airprint_esp.c/.h`（以维护页接管 HTTP；去掉扫描、WebDAV、上游网页、dev 模式；新增 `airprint_esp_names_changed()`、`airprint_esp_mdns_ok()`）

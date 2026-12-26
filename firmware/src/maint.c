@@ -19,6 +19,7 @@
 
 #include "airprint_esp.h"
 #include "debug.h"
+#include "history.h"
 #include "maint_page.h"
 #include "print_job.h"
 #include "settings.h"
@@ -449,7 +450,10 @@ static void handle_testpage(airprint_http_t *h)
         int dpi = print_job_default_dpi(0);
         local_job_start();
         esp_err_t err = print_job_test_page(0, false, dpi, &st);
-        local_job_end(err == ESP_OK, s_local_cancel && err != ESP_OK);
+        bool canceled = s_local_cancel && err != ESP_OK;
+        local_job_end(err == ESP_OK, canceled);
+        history_add(HIST_SRC_WEB_TEST, err == ESP_OK ? HIST_DONE : canceled ? HIST_CANCELED : HIST_FAILED, "",
+                    err == ESP_OK ? 1 : 0, st.bytes, st.ms);
         if (err == ESP_OK) {
             jb_addf(&b, "{\"ok\":true,\"bytes\":%u,\"ms\":%u,\"dpi\":%d}", (unsigned)st.bytes, (unsigned)st.ms, dpi);
         } else {
@@ -492,6 +496,82 @@ static void handle_log(airprint_http_t *h)
     send_json(h, "200 OK", out, b.len);
     free(out);
     free(tail);
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/history?limit=10&offset=0  (persistent print history, newest first)
+// ---------------------------------------------------------------------------
+static int query_int(const char *path, const char *key, int def)
+{
+    const char *q = strchr(path, '?');
+    if (!q)
+        return def;
+    size_t klen = strlen(key);
+    const char *p = q + 1;
+    while (p && *p) {
+        if (!strncmp(p, key, klen) && p[klen] == '=') {
+            int v = atoi(p + klen + 1);
+            return v < 0 ? def : v;
+        }
+        p = strchr(p, '&');
+        if (p)
+            p++;
+    }
+    return def;
+}
+
+static const char *hist_src_name(uint8_t s)
+{
+    switch (s) {
+    case HIST_SRC_AIRPRINT: return "airprint";
+    case HIST_SRC_WEB_TEST: return "web";
+    case HIST_SRC_BTN_TEST: return "btn";
+    default: return "other";
+    }
+}
+
+static const char *hist_state_name(uint8_t s)
+{
+    switch (s) {
+    case HIST_DONE: return "completed";
+    case HIST_CANCELED: return "canceled";
+    default: return "failed";
+    }
+}
+
+static void handle_history(airprint_http_t *h, const char *fullpath)
+{
+    int limit = query_int(fullpath, "limit", 10);
+    int offset = query_int(fullpath, "offset", 0);
+    if (limit < 1)
+        limit = 10;
+    if (limit > 20)
+        limit = 20;
+    hist_rec_t recs[20];
+    int total = 0;
+    int n = history_list(recs, limit, offset, &total);
+    const size_t cap = 4096;
+    char *buf = malloc(cap);
+    if (!buf) {
+        send_err(h, "500 Internal Server Error", "out of memory");
+        return;
+    }
+    jb_t b = {buf, 0, cap};
+    jb_addf(&b, "{\"ok\":true,\"total\":%d,\"items\":[", total);
+    for (int i = 0; i < n; i++) {
+        const hist_rec_t *r = &recs[i];
+        jb_addf(&b,
+                "%s{\"id\":%lu,\"ts\":%lu,\"up\":%lu,\"dur_ms\":%lu,\"bytes\":%lu,\"pages\":%u,\"source\":\"%s\","
+                "\"state\":\"%s\",\"name\":",
+                i ? "," : "", (unsigned long)r->id, (unsigned long)r->ts, (unsigned long)r->up,
+                (unsigned long)r->dur_ms, (unsigned long)r->bytes, (unsigned)r->pages, hist_src_name(r->source),
+                hist_state_name(r->state));
+        jb_str(&b, r->name);
+        jb_addf(&b, "}");
+    }
+    jb_addf(&b, "]}");
+    send_json(h, "200 OK", buf, b.len);
+    free(buf);
 }
 
 // ---------------------------------------------------------------------------
@@ -986,6 +1066,7 @@ bool maint_http(airprint_http_t *h, const char *method, const char *path)
 
     // split "?query" off the path: routes match the bare path, the optional
     // management PIN rides in ?pin=
+    const char *fullpath = path;       // query kept for handlers that read it (e.g. /api/history)
     char pathbuf[128];
     char qpin[12] = "";
     const char *qs = strchr(path, '?');
@@ -1099,6 +1180,16 @@ bool maint_http(airprint_http_t *h, const char *method, const char *path)
         handle_jobs(h);
         return true;
     }
+    if (get && !strcmp(path, "/api/history")) {
+        handle_history(h, fullpath);
+        return true;
+    }
+    if (post && !strcmp(path, "/api/history/clear")) {
+        history_clear();
+        static const char ok[] = "{\"ok\":true}";
+        airprint_http_send_ex(h, "200 OK", "application/json; charset=utf-8", "Cache-Control: no-store\r\n", ok, sizeof(ok) - 1);
+        return true;
+    }
     if (post && !strcmp(path, "/api/printer/cancel")) {
         handle_cancel(h);
         return true;
@@ -1125,6 +1216,7 @@ bool maint_http(airprint_http_t *h, const char *method, const char *path)
         }
         settings_clear_all();
         settings_set_wifi("", "");      // factory state: no Wi-Fi, start in the setup AP
+        history_clear();                // also wipe the print history
         static const char ok[] = "{\"ok\":true}";
         airprint_http_send_ex(h, "200 OK", "application/json; charset=utf-8", "Cache-Control: no-store\r\n", ok, sizeof(ok) - 1);
         do_restart();

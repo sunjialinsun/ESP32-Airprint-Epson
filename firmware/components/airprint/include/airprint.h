@@ -141,6 +141,20 @@ typedef struct {
 // Returns the number of entries written (<= max), newest first.
 int airprint_get_jobs(int printer, airprint_job_info_t *out, int max);
 
+// Called once when a job finishes (completed, canceled or aborted). It runs on
+// the connection thread that finished the job, with the server lock held:
+// copy what you need and return quickly (queue it; do not write flash).
+typedef struct {
+    int id;
+    const char *name;       // job-name (may be empty)
+    const char *state;      // "completed", "canceled" or "aborted"
+    int pages;              // pages printed
+    long long bytes;        // document bytes received
+    long started;           // time_t: processing started (or job created)
+    long ended;             // time_t: job finished
+} airprint_job_done_t;
+void airprint_set_job_done_cb(void (*cb)(const airprint_job_done_t *j));
+
 #ifdef __cplusplus
 }
 #endif

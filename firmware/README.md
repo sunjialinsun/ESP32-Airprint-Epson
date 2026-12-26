@@ -4,7 +4,7 @@
 基于 [`ngxson/esp32-usb-to-airprint`](https://github.com/ngxson/esp32-usb-to-airprint)（MIT）裁剪并改造：
 
 - **保留**：AirPrint/IPP 服务端与 URF 光栅解码（`components/airprint/`）、USB Host 打印机类驱动（`src/usb_printer.c`）、状态灯 / USB 枚举 / 调试日志等平台代码。
-- **新增**：爱普生 L3150 系列 **ESC/P-R 驱动**（`components/printers/epson_escpr.c`）、**网页维护界面**（`web_maint/index.html` + `src/maint.c`）、NVS 设置（`src/settings.c`：Wi-Fi 主/备、服务名、主机名、可选管理 PIN）、配网热点 / 强制门户 / 试连回滚 / 主备切换 / 在线配网热点（`src/wifi.c`）、网页日志环（`src/debug.c`）等。
+- **新增**：爱普生 L3150 系列 **ESC/P-R 驱动**（`components/printers/epson_escpr.c`）、**网页维护界面**（`web_maint/index.html` + `src/maint.c`）、NVS 设置（`src/settings.c`：Wi-Fi 主/备、服务名、主机名、可选管理 PIN）、**打印记录**（`src/history.c`：最近 50 条作业存 NVS）、配网热点 / 强制门户 / 试连回滚 / 主备切换 / 在线配网热点（`src/wifi.c`）、网页日志环（`src/debug.c`）等。
 - **已删除**（上游与本机无关的内容）：其它品牌打印机驱动（Canon / HP / Brother / Kyocera / 标签机）、扫描仪（eSCL）、WebDAV 上传、上游 Svelte 网页（`web/`）、OLED 屏驱动、`MODE=dev` 模拟后端、host 测试桩、上游 `docs/` 与 `AGENTS.md`、上游开发/解码工具脚本。
 
 ## 目录
@@ -15,6 +15,7 @@ firmware/
 ├─ src/
 │  ├─ main.c                 入口；BOOT：双击=测试页 / 打印中长按2s=取消 / 空闲长按5s=开配网热点
 │  ├─ settings.c/.h          NVS 设置（Wi-Fi 主/备、服务名、主机名、管理 PIN；写操作在内部 RAM 任务）
+│  ├─ history.c/.h           打印记录（最近 50 条存 NVS；读/写都走内部 RAM 任务）
 │  ├─ wifi.c/.h              配网 AP + 强制门户 DNS、试连回滚、主备切换、pairing 热点、SNTP 时间
 │  ├─ maint.c/.h             网页维护界面 HTTP API（挂在 80 端口；配合 web_maint/）
 │  ├─ airprint_esp.c/.h      IPP/AirPrint 与 USB 打印机接线、mDNS (_ipp._tcp / _universal)
@@ -32,7 +33,7 @@ firmware/
 │  ├─ gen_local_config.py    .env.example + .env → src/local_config.h
 │  └─ gen_maint_page.py      web_maint/index.html → src/maint_page.h
 ├─ platformio.ini            PlatformIO 工程（esp32s3）
-├─ CMakeLists.txt            固件版本号（当前 0.4.0）
+├─ CMakeLists.txt            固件版本号（当前 0.5.0）
 ├─ partitions.csv            nvs / otadata / 2×4MB OTA / coredump
 ├─ sdkconfig.defaults        16MB flash、8MB Octal PSRAM、看门狗、OTA 回滚、coredump
 ├─ .env.example              出厂默认配置模板（Wi-Fi、服务名、主机名、MODE）；不要提交 .env

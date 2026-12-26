@@ -30,7 +30,8 @@ EPSON L3151：打印（分色/加网由打印机自己完成）
   - **名称**：AirPrint 服务名 + 主机名即时生效（重新发布 mDNS），可一键恢复默认
   - **状态总览**：打印机（USB/型号/驱动/作业/进度）、网络（SSID/IP/RSSI/MAC/mDNS）、系统（版本/运行时间/内存/复位原因/时间同步）
   - **打印机操作**：网页打印测试页、取消当前作业（AirPrint 作业与测试页均可）、重新检测 USB 端口状态
-  - **维护**：最近 10 条作业记录、运行日志（高亮/复制/下载 `.txt`）、**网页上传固件 OTA**、重启、恢复出厂
+  - **打印记录**：最近 **50 条**已结束的打印作业（AirPrint / 网页测试页 / 按键测试页），显示时间、来源、状态、页数、耗时、数据大小；存 NVS **重启不丢**，可「加载更多 / 清空记录」
+  - **维护**：运行日志（高亮/复制/下载 `.txt`）、**网页上传固件 OTA**、重启、恢复出厂
   - **可选管理 PIN**（4–8 位，默认不启用）：启用后改网/改名/重启/恢复出厂/OTA 等写操作需要 PIN
 - ✅ **自动时间同步**（SNTP，用于 IPP 时间属性与界面显示）
 - ✅ 已验证机型：**EPSON L3151**（USB `04B8:1143`，`L3150 Series`，固件 `ESCPR1`）。测试页 A4 360 dpi 约 20 秒一页
@@ -117,7 +118,7 @@ pio device monitor -p COM6 -b 115200
 | 卡片 | 显示内容 / 可做什么 |
 |---|---|
 | 打印机检测 | 「打印测试页」（A4 彩色测试页，约 20–60 秒）；「重新检测 USB」：重新读取设备信息 + Printer Class `GET_PORT_STATUS`（显示端口状态、是否缺纸、是否选中、有无错误） |
-| 最近作业 | 最近 10 条打印作业（iPhone AirPrint 与网页测试页），显示状态（完成/取消/中止/打印中）、页数、相对时间，自动刷新 |
+| 打印记录 | 最近 50 条已结束的打印作业（AirPrint / 网页测试页 / 按键测试页）：每条显示作业名（或来源）、结束时间（NTP 未同步时显示相对时间）、来源、状态（完成/已取消/失败）、页数、耗时、数据大小；每次加载 10 条，「加载更多」翻页，「清空记录」一键清空（设了 PIN 时需 PIN）。记录存 NVS，重启后保留；只统计经过 ESP32 的作业 |
 | 运行日志 | 「刷新日志」读取最近约 12 KB 设备日志（错误红、警告黄、启动标题蓝高亮）、「复制」、「下载 .txt」；日志不含 Wi-Fi 密码与管理 PIN |
 | 固件升级（OTA） | 选本地 `firmware.bin` →「上传并升级」：显示上传进度百分比 → 写入另一 OTA 分区 → 校验 → 自动重启；新固件健康运行 20 秒自动确认，无效/损坏文件会被拒绝且不会切换固件 |
 | 重启 | 二次确认后重启，约 15 秒后页面自动刷新 |
@@ -128,7 +129,7 @@ pio device monitor -p COM6 -b 115200
 
 ## 验证记录（EPSON L3151 实测）
 
-> 以下全部在真机 **EPSON L3151**（USB `04B8:1143`，`L3150 Series`，固件 `ESCPR1`，只认 ESC/P-R）上完成；测试固件 v0.4.0，板子为 ESP32-S3-N16R8，打印机接板子 `ESP32-OTG` 口。
+> 以下全部在真机 **EPSON L3151**（USB `04B8:1143`，`L3150 Series`，固件 `ESCPR1`，只认 ESC/P-R）上完成；测试固件 v0.4.0 ~ v0.5.0，板子为 ESP32-S3-N16R8，打印机接板子 `ESP32-OTG` 口。
 
 | # | 验证项 | 方法 | 结果 |
 |---|---|---|---|
@@ -141,6 +142,9 @@ pio device monitor -p COM6 -b 115200
 | 7 | **中途取消打印** | ① AirPrint/IPP 作业进行中调用 `POST /api/printer/cancel` ② 网页测试页打印中取消 | ✅ ① 约 5 秒后中止，IPP 返回 `job-state 7 (canceled) / job-canceled-by-user`；② 测试页返回「已取消」并记入最近作业；打印机均恢复 `idle / Ready` |
 | 8 | **USB 端口状态重检** | `POST /api/printer/recheck`（Printer Class `GET_PORT_STATUS`） | ✅ `vid=0x04B8, pid=0x1143, port_status=0x18（selected + no error）` |
 | 9 | **网页 OTA 升级后仍可正常打印** | 上传 2.2 MB `firmware.bin` 到 `/api/ota` → 重启 → 确认 `ota_state valid` | ✅ 16.8 秒写完 `ota_1` 分区，20 秒健康确认通过；Wi-Fi、名称保留，打印机仍 `Ready`；损坏/过小固件首块即被拒（`ESP_ERR_OTA_VALIDATE_FAILED`），不重启 |
+| 10 | **打印记录持久化（v0.5.0）** | AirPrint 作业（`esp32_ipp_test.py`）、网页测试页正常完成、测试页缺纸卡住后中途取消 | ✅ 均自动入「打印记录」：AirPrint→`source=airprint, state=completed, pages=1, dur_ms=28000, name="PC URF test"`；网页测试页→`source=web, state=completed, pages=1, bytes=497769, dur_ms=29238`；取消→`source=web, state=canceled, pages=0` |
+| 11 | **记录分页 / 重启保留 / 清空与 PIN** | `GET /api/history?limit=1&offset=1`；`POST /api/system/reboot` 后再查；设 PIN 后无 PIN / 带 PIN 调 `POST /api/history/clear` | ✅ 分页返回 id=2；重启后 3 条记录（AirPrint+测试页+取消）完整保留；无 PIN 清空返回 HTTP 403 `pin_required`，`?pin=xxxx` 清空成功（`total=0`），随后关闭 PIN |
+| 12 | **「名称」页空白修复（v0.5.0）** | 原状态卡 `span#p-name` 与名称页 `section#p-name` 重名，切换 Tab 只隐藏了 span、section 恒为 `hidden` | ✅ 状态 span 改名 `p-airname`；页面无重复 id、无缺失 id 引用，JS `node --check` 通过 |
 
 ![L3151 打印出的 ESC/P-R 测试页](docs/images/l3151-escpr-testpage.jpg)
 
@@ -166,10 +170,11 @@ pio device monitor -p COM6 -b 115200
 | 版本 | 文件 | 说明 |
 |---|---|---|
 | v0.4.0 | [`firmware/bin/esp32-epson-airprint-v0.4.0.bin`](firmware/bin/esp32-epson-airprint-v0.4.0.bin) | 首个发布版本（整理后的精简固件：Flash 占用约 26%，仅含 L3151 所需驱动与维护界面） |
+| v0.5.0 | [`firmware/bin/esp32-epson-airprint-v0.5.0.bin`](firmware/bin/esp32-epson-airprint-v0.5.0.bin) | 新增**打印记录**（NVS 持久 50 条 + 网页「打印记录」卡片 + `/api/history`）并修复「名称」页空白；Flash 26.0%、RAM 20.5% |
 
 - 从源码烧录：`pio run -e esp32s3 -t upload --upload-port COMx`
 - 用网页升级：维护页「固件升级（OTA）」直接上传该 `.bin`（双 OTA 分区 + 自动回滚）
-- 用 esptool 烧应用镜像：`esptool.py --chip esp32s3 write_flash 0x20000 firmware-v0.4.0.bin`（保留 NVS 设置；首次建议从源码整片烧录）
+- 用 esptool 烧应用镜像：`esptool.py --chip esp32s3 write_flash 0x20000 firmware/bin/esp32-epson-airprint-v0.5.0.bin`（保留 NVS 设置；首次建议从源码整片烧录）
 - v0.1 ~ v0.3 为开发过程版本，未单独留档；自 v0.4.0 起逐版归档。
 
 ## 仓库结构
@@ -177,10 +182,11 @@ pio device monitor -p COM6 -b 115200
 ```
 esp32-epson-airprint/
 ├─ firmware/                 # 固件工程（只含 L3151 所需代码；基于 ngxson/esp32-usb-to-airprint，MIT）
-│  ├─ bin/                   # ★ 编译好的固件（按版本归档：esp32-epson-airprint-v0.4.0.bin + SHA256SUMS）
+│  ├─ bin/                   # ★ 编译好的固件（按版本归档：esp32-epson-airprint-v0.4.0.bin / v0.5.0.bin + SHA256SUMS）
 │  ├─ src/
 │  │  ├─ main.c              # 入口；BOOT：双击测试页 / 打印中长按 2s 取消 / 空闲长按 5s 开配网热点
 │  │  ├─ settings.c/h        # NVS 设置（Wi-Fi 主/备、名称、管理 PIN；写操作走内部 RAM 任务）
+│  │  ├─ history.c/h         # 打印记录：最近 50 条存 NVS（读/写都走内部 RAM 任务），/api/history 数据源
 │  │  ├─ wifi.c/h            # 配网 AP / 强制门户 DNS / 试连回滚 / 主备切换 / pairing 热点 / SNTP
 │  │  ├─ maint.c/h           # 网页维护界面的 HTTP API（80 端口）
 │  │  ├─ airprint_esp.c/h    # AirPrint/IPP 与 USB 打印机接线、mDNS 发布
@@ -195,7 +201,7 @@ esp32-epson-airprint/
 │  ├─ web_maint/index.html   # ★ 维护网页（中/英文），构建时打包成 src/maint_page.h
 │  ├─ tools/                 # 构建前脚本：gen_local_config.py、gen_maint_page.py
 │  ├─ platformio.ini         # PlatformIO 工程（esp32s3 / N16R8）
-│  ├─ CMakeLists.txt         # 固件版本 0.4.0
+│  ├─ CMakeLists.txt         # 固件版本 0.5.0
 │  ├─ partitions.csv         # nvs / otadata / 2×4MB OTA / coredump
 │  ├─ sdkconfig.defaults     # 16MB flash / 8MB Octal PSRAM / 看门狗 / OTA 回滚 / coredump
 │  ├─ .env.example           # 出厂默认配置模板（不要提交 .env）
@@ -227,14 +233,16 @@ esp32-epson-airprint/
 | POST | `/api/wifi/backup` | 保存/清除备用 Wi-Fi（`ssid`、`pass`，空即清除） |
 | POST | `/api/settings` | 改服务名/主机名（`service`、`host`） |
 | POST | `/api/settings/defaults` | 恢复默认名称 |
-| GET | `/api/jobs` | 最近作业（IPP + 网页测试页） |
+| GET | `/api/jobs` | 最近作业（RAM，兼容保留；网页改用 `/api/history`） |
+| GET | `/api/history?limit=10&offset=0` | 打印记录（NVS 持久，最新在前）：`{ok,total,items:[{id,ts,up,dur_ms,bytes,pages,source,state,name}]}`；`limit` 最大 20 |
 | POST | `/api/printer/testpage` | 打印测试页 |
 | POST | `/api/printer/cancel` | 取消当前作业（AirPrint 或测试页） |
 | POST | `/api/printer/recheck` | 重新读取 USB 设备信息与端口状态 |
 | GET | `/api/log` | 最近约 12 KB 日志（JSON 文本） |
 | POST | `/api/ota` | 上传原始 `firmware.bin`（`application/octet-stream`）升级并重启 |
 | POST | `/api/system/reboot` | 重启 |
-| POST | `/api/system/factory-reset` | 恢复出厂（表单 `confirm=RESET`） |
+| POST | `/api/system/factory-reset` | 恢复出厂（表单 `confirm=RESET`；同时清空打印记录） |
+| POST | `/api/history/clear` | 清空打印记录（设 PIN 时需 `?pin=`） |
 | POST | `/api/pin` | 设置/关闭管理 PIN（`old`、`new`；`new` 空 = 关闭）；PIN 启用后所有 POST 需带 `?pin=xxxx` |
 
 请求/响应字段与实现细节见 [`docs/PROJECT_NOTES.md`](docs/PROJECT_NOTES.md)。

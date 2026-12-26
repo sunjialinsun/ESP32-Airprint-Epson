@@ -108,6 +108,7 @@ static int s_nprn_;          // printers published: s_prn[0 .. s_nprn - 1] are i
 static pthread_mutex_t s_lock = PTHREAD_MUTEX_INITIALIZER;
 static job_t s_jobs[MAX_JOBS];      // ring of recent jobs, all printers
 static int s_next_id = 1;
+static void (*s_job_done_cb)(const airprint_job_done_t *j);
 static time_t s_start;
 static int s_connections;
 
@@ -924,6 +925,22 @@ static void job_finish(job_t *j, int state)
     j->completed = time(NULL);
     if (s_prn[j->printer].active == j)
         s_prn[j->printer].active = NULL;
+    if (s_job_done_cb) {
+        airprint_job_done_t d;
+        d.id = j->id;
+        d.name = j->name;
+        d.state = state == JOB_COMPLETED ? "completed" : state == JOB_CANCELED ? "canceled" : "aborted";
+        d.pages = j->impressions;
+        d.bytes = j->bytes;
+        d.started = (long)(j->processing ? j->processing : j->created);
+        d.ended = (long)j->completed;
+        s_job_done_cb(&d);
+    }
+}
+
+void airprint_set_job_done_cb(void (*cb)(const airprint_job_done_t *j))
+{
+    s_job_done_cb = cb;
 }
 
 // Aborts a Create-Job job whose document never arrived.
