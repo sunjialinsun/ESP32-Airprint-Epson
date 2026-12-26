@@ -47,7 +47,7 @@ EPSON L3151：打印（分色/加网由打印机自己完成）
 
 ![ESP32-S3-N16R8 开发板两个 Type-C 口说明](docs/images/esp32-s3-n16r8-board.jpg)
 
-*板子图解（来源：用户实拍/网上商品说明图）：左侧 `ESP32-OTG` 接打印机；右侧 `USB转串口`（CH340C，旁边 TXD 指示灯）用于烧录、看日志和**给板子供电**；板载 WS2812 RGB 灯（GPIO48）、RESET / BOOT 按键（BOOT = GPIO0）。*
+*ESP32-S3-N16R8 开发板功能标注图（用户提供）：左侧 `ESP32-OTG` 接打印机；右侧 `USB转串口`（CH340C，旁边 TXD 指示灯）用于烧录、看日志和**给板子供电**；板载 WS2812 RGB 灯（GPIO48）、RESET / BOOT 按键（BOOT = GPIO0）。*
 
 ### ⚠️ 供电说明（重要）
 
