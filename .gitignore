@@ -1,0 +1,27 @@
+# local / generated files
+.env
+firmware/.env
+firmware/src/local_config.h
+firmware/src/maint_page.h
+firmware/sdkconfig.esp32s3
+firmware/sdkconfig.old
+firmware/.pio/
+firmware/managed_components/
+firmware/dependencies.lock
+firmware/web/node_modules/
+firmware/web/dist/
+firmware/components/webui/web_assets.c
+firmware/host/*.prn
+firmware/host/out/
+*.log
+
+# tools output
+tools/__pycache__/
+*.pyc
+tools/escpr_test_job.bin
+tools/c_test_job.bin
+tools/urf_test.urf
+tools/*.exe
+tools/urf_check*/
+.DS_Store
+Thumbs.db

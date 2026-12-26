@@ -1,0 +1,248 @@
+# 工程笔记 · ESP32-S3 → EPSON L3151 AirPrint 打印服务器
+
+本文记录这个项目的硬件事实、ESC/P-R 协议要点、对上游固件的改动、维护网页 API、踩过的坑和实测结果。代码层面的说明在各源文件注释里也有。
+
+---
+
+## 1. 硬件与链路
+
+| 项 | 事实 |
+|---|---|
+| 开发板 | **ESP32-S3-N16R8 双 Type-C 开发板**（16 MB Flash、8 MB Octal PSRAM、WS2812=GPIO48、BOOT=GPIO0） |
+| 两个 Type-C | `ESP32-OTG`：GPIO19/20 原生 USB（Host 接打印机）；`USB转串口`：CH340C（烧录 / 日志，COMx） |
+| 打印机 | **EPSON L3151**（USB 报告 `EPSON L3150 Series`），`VID 0x04B8 / PID 0x1143`，复合设备：MI_00 扫描仪、MI_01 USB Printing (07/01/02)、MI_02 Utility |
+| 1284 Device ID | `MFG:EPSON;CMD:ESCPL2,BDC,D4,D4PX,ESCPR1,END4,GENEP;MDL:L3150 Series;CLS:PRINTER;DES:EPSON L3150 Series;...` |
+| 打印机接口 | Bulk OUT `0x04` / Bulk IN `0x85`（Full Speed） |
+| 打印机语言 | **ESC/P-R（`ESCPR1`）**、ESC/P Raster。**没有** URF / PWG / PCL / PS / PDF → 固件本身没有 AirPrint |
+| 打印机网络 | 自带 2.4 GHz Wi-Fi + Wi-Fi Direct，但只支持 LPD / 9100 / WSD / 爱普生自家 App，无 IPP/AirPrint |
+
+为什么用 ESP32：iPhone 的 AirPrint 要求打印机固件自己实现 IPP + URF；L3151 不具备。ESP32 在中间当「翻译官」：对手机说 IPP/AirPrint，把 URF 光栅行翻译成 ESC/P-R 字节流，经 OTG 口发到打印机。
+
+---
+
+## 2. ESC/P-R 协议要点（从参考实现整理并经真机验证）
+
+来源：
+- `ly0564119/hmDsh` 的 `EscPrEncoder.ets`（ArkTS，L805 实机出纸）
+- 爱普生官方 GPL 驱动 `epson-inkjet-printer-escpr` 的 `lib/epson-escpr-api.c`（命令布局参考）
+- 社区抓包笔记 `mikel-btw/epson-l3110-driver`、`dfoxelf/epson-p900-escpr-cups/docs/protocol.md`
+
+**作业结构（主机 → 打印机）：**
+
+```
+ESC @                     初始化
+ESC ( R ... REMOTE1       远程模式：TI / JS / JH / PP 参数帧
+ESC/P-R 头 / setq / setj  介质、质量、分辨率、几何
+sttp / setn               纸张/份数
+逐行: dsnd <行号> <数据>  一行 RGB888（可选 RLE），行号大端
+endp / endj / JE          结束页/作业
+```
+
+**关键事实：**
+- 主机只发 **RGB888 逐行位图**（可选 RLE），**分色、加网、墨滴由打印机固件完成**。
+- 行数据 RLE 规则：控制字节 `0x00..0x7F` → 后接 `n+1` 个原样像素；`0x80..0xFF` → 单个像素重复 `257-n` 次。
+- 几何参数（`setj` / `dsnd` 用 **大端**）：A4 @ 360 dpi 可打印区域 **2893 × 3970 px**（宽高按 3 mm / 3 mm / 3 mm / 14 mm 边距取整），全页 2977 × 4210 px。
+- 测试页：497 KB RLE 作业（原始 RGB 34 MB）在 L3151 上出纸正确（色条、50% 灰块、文字、边框均对；顶部边框缺失是送纸器机械问题）。
+
+固件里的驱动 `components/printers/epson_escpr.c` 实现了 `printer_driver_t` 接口（`job_begin/page_begin/page_line/page_end/job_end/test_page`），ID `epson-l3150`，对外声明 360 dpi、A4/Letter。host 编译测试与 Python 版作业逐字节/逐行一致（仅 5×7 字形 K 故意不同）。
+
+---
+
+## 3. 固件改动一览（基于 `ngxson/esp32-usb-to-airprint`）
+
+上游 commit：`e81fdb9`（MIT）。改动文件（`git diff --stat` 约 16 个文件 + 新增文件）：
+
+### 3.1 打印机驱动
+| 文件 | 改动 |
+|---|---|
+| `components/printers/epson_escpr.c` | **新增**：Epson L3150 系列 ESC/P-R 驱动（头文件、页参数、逐行编码、RLE、测试页） |
+| `components/printers/printers.c`、`CMakeLists.txt` | 注册驱动 |
+| `host/Makefile` | host 测试桩加入驱动 |
+| `src/Kconfig.projbuild` | `PRINTER_DRIVER` 默认改 `epson-l3150` |
+| `CMakeLists.txt` | `PROJECT_VER` → `0.4.0` |
+
+### 3.2 AirPrint 服务端扩展
+- `components/airprint/airprint.c/h` 新增：
+  - `int airprint_cancel_active(int printer)` —— 走 IPP Cancel-Job 同一路径（置 `cancel`、调用 `job_cancel` 钩子；8 秒强制中止兜底）
+  - `typedef airprint_job_info_t` + `int airprint_get_jobs(int printer, out, max)` —— 暴露内部作业环（最多 10 条，新→旧，含 state/pages/ended_ago）
+
+### 3.3 设置（NVS）
+- **新增 `src/settings.c/h`**，命名空间 `maint`，键：`have, ssid, pass, bssid, bpass, svc, host, pin`
+- 默认值来自 `.env` → `src/local_config.h`（`PRINTER_NAME`、`HOSTNAME`、`WIFI_SSID` 等）
+- 提供 `settings_set_wifi/backup/names/pin/reset_names/clear_all`、校验函数；`hostname` 只允许 `[a-z0-9-]` 1–32 位；服务名 1–40 字节 UTF-8；PIN 4–8 位数字
+- **所有 NVS 写操作都在一个 4096 字节内部 RAM 栈的短命任务里执行**（原因见 §6.1）
+
+### 3.4 Wi-Fi 管理（`src/wifi.c/h` 重写）
+- 启动：主网络可用用主，否则用备用；都没有 → 直接开配网 AP
+- 连接不上：30 秒仍无连接 → 开开放热点 `ESP32 airprint wifi config`（192.168.4.1，强制门户 DNS 把所有 A 记录指向 192.168.4.1，DHCP 下发的 DNS 也指向本机）
+- 配网提交 `wifi_set_credentials()`：同步试连最多 25 秒；成功保存并 3 秒后关 AP；失败恢复原配置（没有原配置则留在 AP）
+- 已联网改网：先回响应、后台任务试连；失败 30 秒内自动回滚（实测第 5 秒断、第 30 秒恢复，未重启）
+- **备用网络**：离线下线 9 秒仍连不上 → 切另一候选；已连接但 RSSI < -85 dBm 持续约 20 秒 → 尝试切到另一候选（失败则 5 分钟内不再试，成功回切冷却 10 分钟）；`wifi_set_credentials` 回滚目标是当前活动候选
+- **按需配网热点** `wifi_start_pairing()`：APSTA（保持 STA 在线）开 10 分钟；10 分钟超时只在 STA 已连接时关闭，否则延长；配网成功后 3 秒关 AP；空闲长按 BOOT 5 秒等效
+- SNTP：`esp_netif_sntp_init(pool.ntp.org)`（上游已有）
+- 新增 `wifi_current_ssid()`（实际关联的 SSID）、`wifi_mac()`、`wifi_pairing()`
+- TAG 从 `wifi` 改为 `wifi_mgr`（因为 `esp_log_level_set("wifi", WARN)` 会压掉同名 TAG 自己的日志）
+
+### 3.5 网页维护界面
+| 文件 | 说明 |
+|---|---|
+| `web_maint/index.html` | 单页应用（无外部依赖），4 个 Tab：状态 / 网络 / 名称 / 维护；中文 ↔ English；深色日志框；iOS Safari ES5 风格 JS |
+| `tools/gen_maint_page.py` | 把 HTML 转成 `src/maint_page.h` 的 C 字符串（构建前自动运行，仅内容变化时改写） |
+| `src/maint.c/h` | HTTP 路由与全部 `/api/*` 处理、静态内存 JSON 构建器、PIN 门禁、OTA 任务、本地测试页作业记录 |
+| `src/airprint_esp.c/h` | 在 `web_http()` 里先调 `maint_http()`；名称一律取自 `settings_*`；新增 `airprint_esp_names_changed()`（改名即刻重新发布 mDNS）与 `airprint_esp_mdns_ok()` |
+| `src/debug.c/h` | 新增 `debug_log_tail(out,max)`：拷贝 RAM 日志环尾部；`main.c` 改为**始终**开启日志环（`debug_log_start(64KB)`），debug 服务仍仅 `MODE=debug` |
+| `src/main.c` | 初始化改为 `settings_init()`；`wifi_start()` 无参；BOOT 长按：打印中 2 s 取消作业，空闲 5 s 开配网热点 |
+| `platformio.ini` | `extra_scripts` 增加 `pre:tools/gen_maint_page.py` |
+
+**首启流程**：`settings_init()` 读 NVS（无则 `.env` 默认）→ `wifi_start()` → 有配置连主/备，否则 AP 配网；`airprint_esp_start()` 起 IPP(631)+网页(80) 与 mDNS。AP 模式下 `maint_http` 对所有非本机 Host 返回 302 跳 `http://192.168.4.1/`（强制门户）；`host_is_ours()` 认可 `192.168.4.1`、当前 STA IP、主机名，避免已有网络下的页面被误跳。
+
+### 3.6 网页 API 一览
+
+**读接口（不鉴权）**
+
+| 方法 | 路径 | 返回要点 |
+|---|---|---|
+| GET | `/` | 维护页 HTML |
+| GET | `/api/status` | `wifi{connected,ap,pairing,ssid,cfg_ssid,backup_ssid,ip,rssi,mac,ap_ssid}`、`printer{present,supported,connected,state,busy,message,model,driver,vid,pid,name,device,job{name,state,percent}|null}`、`system{version,built,uptime,heap,psram,hostname,service,reset,epoch,time_synced,pin_set,mdns}` |
+| GET | `/api/wifi/scan` | 最多 20 个 2.4G 热点 `[{ssid,rssi,enc}]` |
+| GET | `/api/jobs` | `{ok,jobs:[{id,local,name,state,pages,ended_ago}]}`（IPP 作业 + 本地测试页，按运行中→最近结束排序，最多 10 条） |
+| GET | `/api/log` | `{ok,bytes,text}` 最近约 12 KB 日志（JSON 转义） |
+
+**写接口（`POST`；启用管理 PIN 后全部需 `?pin=xxxx`，`/api/pin` 除外，否则 403 `{"ok":false,"error":"需要管理 PIN","pin_required":true}`）**
+
+| 路径 | 表单 / 内容 | 说明 |
+|---|---|---|
+| `/api/wifi` | `ssid`,`pass` | AP 模式下同步试连；已联网则返回 `{"ok":true,"pending":true}` 后台切换 |
+| `/api/wifi/clear` | — | 清主+备网络并重启进入配网 AP |
+| `/api/wifi/pairing` | — | 在线开配网热点 10 分钟，返回 `{ok,ssid,ip,seconds:600}` |
+| `/api/wifi/backup` | `ssid`,`pass`（ssid 空=清除） | 保存备用网络（不试连） |
+| `/api/settings` | `service`,`host` | 改服务名/主机名，NVS 持久化并立即重播 mDNS + 更新 DHCP 主机名 |
+| `/api/settings/defaults` | — | 恢复 `.env` 默认名称 |
+| `/api/printer/testpage` | — | 同步打印测试页（约 20 s），返回 `{ok,bytes,ms,dpi}`；记录进最近作业（`local:true`） |
+| `/api/printer/cancel` | — | 先尝试取消 IPP 作业；没有则取消本地测试页（`usb_printer_cancel`） |
+| `/api/printer/recheck` | — | 重新读取 USB 设备信息 + `GET_PORT_STATUS`：`{ok,connected,vid,pid,supported,product,port_status,paper_empty,selected,no_error}`；忙时拒绝 |
+| `/api/system/reboot` | — | 回响应后 350 ms 重启 |
+| `/api/system/factory-reset` | `confirm=RESET` | 清空 NVS 全部设置（含 PIN/备用）→ 进配网 AP 重启 |
+| `/api/pin` | `old`,`new`（new 空=关闭） | 校验旧 PIN，新 PIN 4–8 位数字；响应 `{ok,pin_set}` |
+| `/api/ota` | 原始 `firmware.bin` 二进制体（`application/octet-stream`） | 见 §6.4；成功返回 `{ok:true,bytes,ms}` 后 1.2 s 重启；失败 `{ok:false,error,detail}` |
+
+### 3.7 管理 PIN（可选，默认关闭）
+
+- 设置后：所有 `POST`（除 `/api/pin`）校验 URL 查询参数 `?pin=`；读接口保持开放（与 PRD SEC-2 一致）。
+- 网页端：`localStorage.wb_pin` 保存 PIN；`api()` 遇到 403 `pin_required` 自动弹框输入并重试一次；OTA（XHR）同样处理。
+- PIN 明文存 NVS（本地设备，防误触/防家人误改级别，不防物理接触）；恢复出厂/清 NVS 即清除。
+
+---
+
+## 4. 日志、时间、OLED
+
+- **日志环**：`debug_log_start(64KB)` 自启动即运行（PSRAM），`ESP_LOGx` 同时进环并保留跨崩溃尾部（RTC memory）。网页「运行日志」取尾部 12 KB，前端按 `E (` / `W (` 高亮、支持复制与下载 `.txt`。
+- **时间**：SNTP 同步后 `/api/status` 返回 `epoch/time_synced`，页面显示本地时间；作业列表仍用相对时间（`ended_ago`），不依赖时钟。
+- **OLED**（如接了屏）：`oled_start(settings_hostname())` 持有 `settings` 内部缓冲指针，改主机名时原地 `snprintf` 更新，屏幕自动跟随，无需额外代码。
+
+---
+
+## 5. 内存/线程模型 & 踩坑记录
+
+1. **PSRAM 栈线程写 flash 会 panic（本项目的最大坑）**
+   - `components/airprint` 的连接线程是 `pthread`，栈在 PSRAM（`esp_pthread_set_cfg stack_alloc_caps=PSRAM`）。
+   - NVS / OTA 写 flash 会关 cache，`spi_flash_disable_interrupts_caches_and_other_cpu` 断言当前任务栈在内部 RAM：`assert(esp_ptr_in_dram(sp))` → panic 重启。
+   - 解决：**所有 NVS 写**（`settings.c` 的 `nvs_worker`）与 **OTA 的 `esp_ota_begin/write/end`**（`maint.c` 的 `ota_worker`）都放到内部 RAM 栈的小任务里跑；HTTP 线程只通过二值信号量逐块交接（4 KB/块），HTTP 线程自己只 touch PSRAM/网络。
+2. **HTTP 线程栈只有 12 KB**（PSRAM），`maint.c` 里大缓冲都用 `heap_caps_malloc(MALLOC_CAP_SPIRAM)`，局部变量保持很小；`/api/log` 动态分配 12 KB 尾部缓冲 + 2 倍转义缓冲。
+3. **Wi-Fi 日志消失**：项目把 `"wifi"` TAG 的日志级别设为 WARN（上游为了压掉驱动含 SSID 的刷屏日志），结果自己 `TAG="wifi"` 的启动/连接/回滚日志全被压掉。改 TAG 为 `wifi_mgr`。
+4. **强制门户 + 已联网页面并存**：`host_is_ours()` 认可 192.168.4.1 / 当前 STA IP / 主机名；否则配对 AP 打开时，用原 IP 访问网页会被 302 到 192.168.4.1。
+5. **配对 AP 与 STA**：`esp_wifi_set_mode(WIFI_MODE_APSTA)` 在已连接时切模式 STA 保持在线（实测 IP/RSSI 未变）；AP 的 HTTP 服务与 STA 共用同一 `maint_http`（监听 0.0.0.0）。
+6. **IP 事件与自动关 AP**：`IP_EVENT_STA_GOT_IP` 时若 `ap_active && !pairing` 才设置 2 秒后关 AP；配对模式由提交成功后的 `wifi_ap_stop_after(3000)` 关，或 10 分钟超时关。
+7. **作业历史**：上游 IPP 作业环 `s_jobs[MAX_JOBS=10]` 不含本地测试页；`maint.c` 另维护 4 格本地作业环（`portMUX` 临界区），`/api/jobs` 合并排序；测试页取消用 `s_local_cancel` 标志区分「已取消」与「失败」。
+8. **mDNS 改名**：`airprint_esp_names_changed()` 需拿 `s_identity_lock`，先改 hostname/instance 再 `update_identity` 全槽 + `mdns_service_remove_all()` + `announce()`。实测 `_universal._sub._ipp._tcp` 与 SRV 立即变更。
+9. **Series 名称**：mDNS 实例名与 IPP printer-name 都取 `settings_service_name()`（默认 `EPSON L3151 (ESP32)`）；主机名默认 `l3151-print`。
+10. **上游 web Svelte UI 仍在构建**：`tools/gen_web.py` 需要 Node.js（首次 `npm ci` + `vite build` 较慢，离线环境会退回已有 `web/dist`）。维护页不走它，走 `web_maint/` 轻量单文件。
+
+---
+
+## 6. 实测记录
+
+固件版本 0.1→0.4.0 均通过 PlatformIO（`pio run -e esp32s3 -t upload --upload-port COM6`，CH340 口）烧录；16 MB Flash 占用约 48%，内部 RAM 约 26%。
+
+| 测试 | 结果 |
+|---|---|
+| PC → L3151 RAW ESC/P-R 测试页（`tools/epson_escpr_test.py`，Windows RAW 队列） | ✅ 出纸，7 色条/灰块/L3151/ESCPR OK/边框正确（顶部边框因送纸器老毛病缺失） |
+| C 驱动 host 测试 vs Python 作业（`tools/test_driver_host.c` + `compare_jobs.py`） | ✅ 命令/几何/3970 行像素一致（除故意不同的 K 字形） |
+| 上板自检（串口日志） | ✅ 8 MB Octal PSRAM、USB `04b8:1143`、1284 ID、`driver epson-l3150`、mDNS `EPSON L3151 (ESP32)`、IP 192.168.1.62 |
+| PC `IPP Print-Job`（`image/urf`）→ ESP32 → L3151 | ✅ HTTP 200、IPP 0x0000、`job-completed-successfully`、A4 360dpi 约 19.8 s |
+| **iPhone 真机**：配网（热点 `ESP32 airprint wifi config`）+ AirPrint 打印 | ✅ 用户实测：配网成功，7 页作业打印完成（作业名「三上本周英语学案…」） |
+| 网页测试页（`/api/printer/testpage`） | ✅ `bytes:497769, ms:21508, dpi:360` |
+| 改名（含中文）/非法主机名/恢复默认名称 | ✅ mDNS 立即生效；非法输入被拒；默认名恢复 `EPSON L3151 (ESP32)` / `l3151-print` |
+| 已联网改网失败回滚（故意错密码） | ✅ 约 5 s 断线、约 30 s 恢复原 SSID/IP、uptime 连续（未重启） |
+| 清网 → 配网 AP | ✅ 串口见 `no Wi-Fi configured, starting setup AP`、`DHCP server started ... 192.168.4.1` |
+| 取消 AirPrint 作业 | ✅ 提交 URF 作业后 5 s 取消：约 5.1 s 后作业 `canceled`（0 页 1712 B）、IPP 返回 `job-state 7 / job-canceled-by-user`、打印机回 idle |
+| 取消网页测试页 | ✅ 进行中显示「网页测试页 processing / busy」→ 取消 → `canceled`、测试页返回 `ESP_FAIL（已取消）`、打印机 idle |
+| 网页 OTA 上传当前固件 | ✅ 2,198,229 B / 16.8 s → 写入 `ota_1`（pending）→ 重启 → 健康 20 s → `confirmed`、`ota_state valid`；配置/IP/名称保留 |
+| OTA 无效文件（5 B / 100 KB 随机） | ✅ `esp_ota_write` 首块即拒 `ESP_ERR_OTA_VALIDATE_FAILED`，不重启，uptime 连续 |
+| 管理 PIN 全流程 | ✅ 设置 `2468` → status `pin_set=true` → 无 PIN POST 返回 403 `pin_required`（含 OTA）→ `?pin=2468` 成功 → 旧 PIN 错被拒 → `new=""` 关闭 → 免 PIN 恢复 |
+| 在线配网热点（pairing） | ✅ `ap=true, pairing=true` 同时 STA 保持 192.168.1.62；页面 200；伪造 Host 仍 302；重启退出 |
+| USB 重检 | ✅ `vid 1208,pid 4419,port_status 24 (0x18 selected+no_error)` |
+| 备用 Wi-Fi 保存/重启持久/清除 | ✅ 状态 `backup_ssid` 正确，日志 `wifi configured + backup` |
+| SNTP / mDNS / 系统信息 | ✅ `time_synced=true`、`mdns=true`、reset=上电、MAC 显示 |
+
+**尚未真机逐项验证：**
+- 备用 Wi-Fi 的**真实断网自动切换**（手头没有第二台可用 AP，也没有经 API 写无效主网络的入口；逻辑见 §3.4）
+- 空闲长按 BOOT 5 秒开配对热点（代码已编入，未手动按过）
+- 英文界面目视效果（JS 通过语法与 id 引用校验）
+- 更深的光栅内容（照片、多页文档、双面）仅 iPhone 的 7 页文档作业间接验证
+
+---
+
+## 7. 构建 / 烧录 / 调试速查
+
+```bash
+# 依赖：PlatformIO CLI 或 VS Code PlatformIO；Python3；Node.js；USB 数据线接 CH340 口
+cd firmware
+pio run -e esp32s3                     # 编译（首次需联网下 espressif32@6.12.0 / mdns 组件 / npm）
+pio run -e esp32s3 -t upload --upload-port COM6
+pio device monitor -p COM6 -b 115200   # 串口日志（CH340）
+```
+
+- 测试页 / IPP 联调（先确认串口日志出现 `driver epson-l3150` 与 IP）：
+  ```bash
+  python tools/esp32_ipp_test.py --host 192.168.1.62   # 发一张 URF 测试页，打印约 20 秒
+  python tools/epson_escpr_test.py --printer "EPSON L3150 Series" --send   # PC 直发验证驱动格式
+  python tools/mdns_query.py                           # 查 _ipp._tcp 与 _universal 子类型
+  ```
+- 固件结构：`platformio.ini` → `src/CMakeLists.txt`（显式列出 maint.c/settings.c）→ ESP-IDF 5.5；注意新增 .c 文件必须登记进 `src/CMakeLists.txt` 否则链接报缺失。
+- 关闭 `MODE=debug` 时没有 8080 debug 服务与 2323 日志流，但维护页、日志读取（RAM 环）、OTA 全部可用。
+
+---
+
+## 8. 已知限制
+
+- **送纸器**：本机 L3151 有机械老毛病（偶发 feeder 故障、首页顶部边框缺几毫米），非固件问题；网页已加提示。
+- **墨量**：L3151 不通过该 USB 接口上报墨量，界面不做假数据。
+- **扫描**：不做；MI_00 扫描仪接口未驱动（上游 Canon 扫描功能保留给其它机型）。
+- **单打印机为主**：上游支持两个 USB 槽，维护页与作业列表只面向打印机 0。
+- **性能**：A4 360 dpi RGB 一页原始 34 MB，RLE 后约 0.5 MB；USB Full Speed 下测试页约 20 s/页，iPhone 多页文档类似量级。只声明 360 dpi。
+- **2.4 GHz only**（ESP32-S3 与 L3151 都是）。
+- **安全**：面向可信局域网；读接口不鉴权；管理 PIN 可选且明文存 NVS；勿映射公网。
+- **协议健壮性**：ESC/P-R 参数表是 L3150 系列实测调出来的（A4 360 dpi 普通纸边距 3/3/3/14 mm），其它纸张尺寸/写真模式未逐项调；其它型号爱普生喷墨机需要重新验证。
+
+---
+
+## 9. 文件改动清单（相对上游 `ngxson/esp32-usb-to-airprint@e81fdb9`）
+
+**新增：**
+- `firmware/components/printers/epson_escpr.c`
+- `firmware/src/settings.c` / `settings.h`
+- `firmware/src/maint.c` / `maint.h`
+- `firmware/tools/gen_maint_page.py`
+- `firmware/web_maint/index.html`
+- （生成物，不入库：`firmware/src/maint_page.h`、`firmware/src/local_config.h`）
+
+**修改：**
+- `CMakeLists.txt`（版本 0.4.0）、`platformio.ini`（加 gen_maint_page.py 预脚本）
+- `components/airprint/airprint.c`、`components/airprint/include/airprint.h`（cancel_active / get_jobs）
+- `components/printers/printers.c`、`components/printers/CMakeLists.txt`、`host/Makefile`、`src/Kconfig.projbuild`
+- `src/CMakeLists.txt`、`src/main.c`、`src/wifi.c`、`src/wifi.h`
+- `src/airprint_esp.c`、`src/airprint_esp.h`、`src/debug.c`、`src/debug.h`
+- `.env.example`、`.gitignore`（本仓库更新）
+
+**许可证：** 上游 MIT（© 2026 Xuan-Son Nguyen），本仓库连同修改继续 MIT 发布；ESC/P-R 仅参考了 GPL 驱动与社区文档的协议字段，未链接或拷贝其代码。
