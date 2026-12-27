@@ -161,6 +161,8 @@ endp / endj / JE          结束页/作业
 
 ---
 
+- **12-27 12:41–12:46 v0.5.2（修复页首「284.4 / @EJL」乱码）**：用户打印图片文档发现首页左上多出 `284.4` 与 `@EJL`。根因：移植的 `ExitPacketMode` 第二行 `@EJL` 只补 1 个空格（整包 23 B），而首 4 字节长度字段 `00 00 00 1B`（=27 B，计数含 5 B 头）要求整包 27 B；打印机错帧后把残余字节当文本打印。对照官方 GPL `epson-escpr-api.c`：应为 `0x00 0x00 0x00 0x1B 0x01 + "@EJL 1284.4\n" + "@EJL" + 5 空格 + "\n"`（5+12+10=27）。修正 `components/printers/epson_escpr.c` 与 `tools/epson_escpr_test.py`（同步 `compare_jobs.py` 断言）；host 对比 C/Python 作业 **PASS**；编译 Flash 1,095,215 B（26.1%）、RAM 20.5%；OTA 9.6 s；网页测试页 497,773 B（比旧 +4 B 正好=补齐的 4 空格）/ 12.6 s 正常出纸。**旧版所有作业其实页首都有这段乱码，之前测试页顶部被送纸器切掉几毫米才没露出来**。归档 `firmware/bin/esp32-epson-airprint-v0.5.2.bin`（1,095,616 B，SHA-256 `1259f436…`）。
+
 - **19:24–19:30 v0.5.1（芯片温度）**：`maint_init()` 安装并使能 ESP32-S3 内置温度传感器（`esp_driver_tsens`，`TEMPERATURE_SENSOR_CONFIG_DEFAULT(-10, 80)`；`src/CMakeLists.txt` 加 `REQUIRES esp_driver_tsens`；`main.c` 在 `history_init()` 后调用）；`/api/status` 的 `system` 新增 `temp`（°C，每次请求现测一次；失败 `null`；读取用互斥锁串行化）；状态页「系统」卡新增「芯片温度」行（≥70 °C 标红，中英）。读数是 **芯片 die 温度不是环境温度**。编译：Flash 1,095,207 B（26.1%）、RAM 20.5%（67,104 B）；OTA 9.5 s。实测：日志 `temperature_sensor: Range [-10°C ~ 80°C], error < 1°C`、`chip temperature sensor ready: 44.8 C`；`/api/status` `temp:46.8`，连续采样 46.8 °C。顺手修的：`/api/status` 原 `"mdns":%s}}` 含两个 `}`（system + 外层），拆分加 temp 时少写一个导致 JSON 解析失败，已补成 `}}`。已归档 `firmware/bin/esp32-epson-airprint-v0.5.1.bin`（1,095,616 B，SHA-256 `d4bb0836…`）。
 
 - **19:00–19:10 v0.5.0（打印记录 + 修复名称页）**：新增 `src/history.c/.h`（NVS 50 条）、`airprint_set_job_done_cb()`、`/api/history` 与 `/api/history/clear`、网页「打印记录」卡片（加载更多 / 清空 / 中英），修复「名称」页空白（状态卡 span `p-name` → `p-airname`）。编译：Flash 1,091,283 B（26.0%）、RAM 20.5%（67,080 B）；网页 OTA 刷入（9.6 s）成功。实测：AirPrint 作业 → 记录 `airprint/completed/1p/28s/PC URF test`；网页测试页 → `web/completed/1p/497769B/29.2s`（中途再遇缺纸老毛病卡 80 s，取消 → `web/canceled/0p`）；分页 `limit=1&offset=1` → id=2；重启后 3 条完整保留；PIN=2468 时无 PIN 清空 → 403 `pin_required`，带 PIN 清空成功 → total=0 → 关 PIN。资源：内部 RAM 空闲 128.6 KB（较 v0.4.0 少约 4 KB）、PSRAM 7.91 MB。已归档 `firmware/bin/esp32-epson-airprint-v0.5.0.bin`（1,091,680 B，SHA-256 `8b5d4617…`）。
@@ -196,6 +198,7 @@ endp / endj / JE          结束页/作业
 | **v0.5.0 打印记录：网页测试页 + 取消** | `POST /api/printer/testpage` 一次完成；一次缺纸卡住 80 s 后 `POST /api/printer/cancel` | ✅ 完成：`id3 web completed 1p 29238ms 497769B`；取消：`id2 web canceled 0p 131212B`，打印机恢复 idle |
 | **v0.5.0 分页 / 重启保留 / 清空 / PIN** | `limit=1&offset=1`；重启；设 PIN 后无 PIN / 带 PIN 调 `/api/history/clear` | ✅ 分页 id=2；重启 3 条完整；无 PIN 403 `pin_required`；带 PIN 清空 total=0；随后关 PIN |
 | **v0.5.0 名称页修复 / 页面校验** | 抓 `GET /` 检查 id 与 JS | ✅ 无重复 id、无缺失 id 引用、`node --check` 通过；状态页显示 `p-airname`，名称 section 可切换显示（表单由用户目视确认） |
+| **v0.5.2 页首乱码修复** | C 驱动 / Python 测试页 host 对比；OTA 后打网页测试页 | ✅ `compare_jobs.py` PASS（首包 27 B、`@EJL` 5 空格）；测试页返回 `bytes:497773, ms:12629, dpi:360`（+4 B 与补齐一致）正常出纸 |
 | **v0.5.1 芯片温度** | `/api/status` + 页面 + 启动日志 | ✅ `"temp":46.8`、日志 `chip temperature sensor ready: 44.8 C`、页面含 `s-temp` 行；连续采样稳定 46.8 °C（8-bit 原始值，约 1 °C 分辨率） |
 
 **尚未真机逐项验证：**
@@ -254,7 +257,7 @@ pio device monitor -p COM6 -b 115200   # 串口日志（CH340）
 - `src/history.c/.h` — 打印记录（NVS 持久 50 条；NVS 读/写统一由内部 RAM worker 执行）
 - `src/maint.c/.h` + `web_maint/index.html` + `tools/gen_maint_page.py` — 网页维护界面与 API
 - `src/crc32.h` — 小型 CRC-32（UUID 标签、dry-run 校验）
-- `components/printers/epson_escpr.c` — ★ Epson L3150 系列 ESC/P-R 驱动
+- `components/printers/epson_escpr.c` — ★ Epson L3150 系列 ESC/P-R 驱动（v0.5.2 修正开头 IEEE-1284.4 退出包为完整 27 字节）
 - `firmware/bin/` — 各版本编译好的 `.bin` 与 `SHA256SUMS`
 
 *修改：*

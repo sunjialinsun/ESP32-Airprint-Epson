@@ -183,7 +183,7 @@ def build_job(dpi=360, quality=1, margin_side=3.0, margin_bottom=14.0):
 
     w = Writer()
     # leave IEEE-1284.4 packet mode -> ESC @ -> REMOTE1 session -> ESC/P-R
-    w.b += b'\x00\x00\x00' + b'\x1b\x01' + b'@EJL 1284.4\n@EJL \n'
+    w.b += b'\x00\x00\x00' + b'\x1b\x01' + b'@EJL 1284.4\n@EJL     \n'
     w.b += b'\x1b@'
     w.b += b'\x1b(R' + u16le(8) + b'\x00' + b'REMOTE1'
     lt = time.localtime()

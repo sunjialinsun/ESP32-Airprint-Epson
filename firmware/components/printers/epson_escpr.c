@@ -8,7 +8,8 @@
 // tested 3 mm (left/right/top) and 14 mm (bottom).
 //
 // Flow (all multi-byte fields verified against the real L3151):
-//   00 00 00 1B 01 "@EJL 1284.4\n@EJL \n"      leave IEEE-1284.4 packet mode
+//   00 00 00 1B 01 "@EJL 1284.4\n@EJL     \n"    leave IEEE-1284.4 packet mode
+//                                              (27 bytes total; 5 spaces pad it)
 //   ESC @                                      reset
 //   1B '(' 'R' 08 00 00 "REMOTE1"              remote mode
 //   TI (time), JS (job start), JH (job name), PP (auto sheet)
@@ -145,10 +146,14 @@ static int ep_send_header(ep_job_t *j)
     uint8_t buf[512];
     wb_t b = {buf, 0, sizeof(buf), true};
 
+    // ExitPacketMode from epson-escpr-api.c: 27 bytes in total (the 0x1B
+    // length prefix counts the whole packet). The second @EJL line is padded
+    // with 5 spaces; with fewer bytes the printer mis-frames the packet and
+    // prints the leftover as text ("284.4" / "@EJL") at the top of page 1.
     static const uint8_t exit_packet[] = {
         0x00, 0x00, 0x00, 0x1B, 0x01,
         '@', 'E', 'J', 'L', ' ', '1', '2', '8', '4', '.', '4', '\n',
-        '@', 'E', 'J', 'L', ' ', '\n',
+        '@', 'E', 'J', 'L', ' ', ' ', ' ', ' ', ' ', '\n',
     };
     wb_raw(&b, exit_packet, sizeof(exit_packet));
     wb_u8(&b, 0x1B);

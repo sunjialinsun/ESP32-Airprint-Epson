@@ -19,7 +19,7 @@ def parse_ep(job):
         p += len(b)
 
     # leave packet mode + ESC @
-    expect(b"\x00\x00\x00\x1b\x01" + b"@EJL 1284.4\n@EJL \n" + b"\x1b@")
+    expect(b"\x00\x00\x00\x1b\x01" + b"@EJL 1284.4\n@EJL     \n" + b"\x1b@")
     # enter REMOTE1
     expect(b"\x1b(R" + struct.pack("<H", 8) + b"\x00REMOTE1")
     # TI

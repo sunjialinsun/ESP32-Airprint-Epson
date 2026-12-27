@@ -129,7 +129,7 @@ pio device monitor -p COM6 -b 115200
 
 ## 验证记录（EPSON L3151 实测）
 
-> 以下全部在真机 **EPSON L3151**（USB `04B8:1143`，`L3150 Series`，固件 `ESCPR1`，只认 ESC/P-R）上完成；测试固件 v0.4.0 ~ v0.5.1，板子为 ESP32-S3-N16R8，打印机接板子 `ESP32-OTG` 口。
+> 以下全部在真机 **EPSON L3151**（USB `04B8:1143`，`L3150 Series`，固件 `ESCPR1`，只认 ESC/P-R）上完成；测试固件 v0.4.0 ~ v0.5.2，板子为 ESP32-S3-N16R8，打印机接板子 `ESP32-OTG` 口。
 
 | # | 验证项 | 方法 | 结果 |
 |---|---|---|---|
@@ -146,6 +146,7 @@ pio device monitor -p COM6 -b 115200
 | 11 | **记录分页 / 重启保留 / 清空与 PIN** | `GET /api/history?limit=1&offset=1`；`POST /api/system/reboot` 后再查；设 PIN 后无 PIN / 带 PIN 调 `POST /api/history/clear` | ✅ 分页返回 id=2；重启后 3 条记录（AirPrint+测试页+取消）完整保留；无 PIN 清空返回 HTTP 403 `pin_required`，`?pin=xxxx` 清空成功（`total=0`），随后关闭 PIN |
 | 12 | **「名称」页空白修复（v0.5.0）** | 原状态卡 `span#p-name` 与名称页 `section#p-name` 重名，切换 Tab 只隐藏了 span、section 恒为 `hidden` | ✅ 状态 span 改名 `p-airname`；页面无重复 id、无缺失 id 引用，JS `node --check` 通过 |
 | 13 | **芯片温度（v0.5.1）** | `/api/status` 的 `system.temp` 与状态页「系统 → 芯片温度」；开机日志 | ✅ 日志 `temperature_sensor: Range [-10°C ~ 80°C], error < 1°C`、`chip temperature sensor ready: 44.8 C`；`/api/status` 返回 `"temp":46.8`，页面行 `s-temp` 存在；连续采样稳定在 46.8 °C（芯片 die 温度，高于室温属正常） |
+| 14 | **页首乱码「284.4 / @EJL」修复（v0.5.2）** | 用户实打发现首页左上印出 `284.4` 与 `@EJL`。根因：驱动开头 IEEE-1284.4 退出包序列第二行 `@EJL` 只补了 1 个空格（全包 23 B），而长度字段 `0x1B` = 27 B；打印机错帧后把残余字节当文字打印 | ✅ 对照官方 GPL `epson-escpr-api.c` 的 `ExitPacketMode` 补齐为 `@EJL` + 5 空格 + `\n`（整包 27 B）；host 对比 C/Python 作业 PASS；网页测试页作业 497,773 B（原 497,769，+4 B = 补齐字节）12.6 s 正常出纸 |
 
 ![L3151 打印出的 ESC/P-R 测试页](docs/images/l3151-escpr-testpage.jpg)
 
@@ -173,10 +174,11 @@ pio device monitor -p COM6 -b 115200
 | v0.4.0 | [`firmware/bin/esp32-epson-airprint-v0.4.0.bin`](firmware/bin/esp32-epson-airprint-v0.4.0.bin) | 首个发布版本（整理后的精简固件：Flash 占用约 26%，仅含 L3151 所需驱动与维护界面） |
 | v0.5.0 | [`firmware/bin/esp32-epson-airprint-v0.5.0.bin`](firmware/bin/esp32-epson-airprint-v0.5.0.bin) | 新增**打印记录**（NVS 持久 50 条 + 网页「打印记录」卡片 + `/api/history`）并修复「名称」页空白；Flash 26.0%、RAM 20.5% |
 | v0.5.1 | [`firmware/bin/esp32-epson-airprint-v0.5.1.bin`](firmware/bin/esp32-epson-airprint-v0.5.1.bin) | 新增**芯片温度**（状态页「系统 → 芯片温度」+ `/api/status` 的 `system.temp`，ESP32-S3 内置温度传感器）；Flash 26.1%、RAM 20.5% |
+| v0.5.2 | [`firmware/bin/esp32-epson-airprint-v0.5.2.bin`](firmware/bin/esp32-epson-airprint-v0.5.2.bin) | 修复打印页首多出 `284.4` / `@EJL` 乱码（IEEE-1284.4 退出包补齐 27 字节）；功能同 0.5.1；Flash 26.1%、RAM 20.5% |
 
 - 从源码烧录：`pio run -e esp32s3 -t upload --upload-port COMx`
 - 用网页升级：维护页「固件升级（OTA）」直接上传该 `.bin`（双 OTA 分区 + 自动回滚）
-- 用 esptool 烧应用镜像：`esptool.py --chip esp32s3 write_flash 0x20000 firmware/bin/esp32-epson-airprint-v0.5.1.bin`（保留 NVS 设置；首次建议从源码整片烧录）
+- 用 esptool 烧应用镜像：`esptool.py --chip esp32s3 write_flash 0x20000 firmware/bin/esp32-epson-airprint-v0.5.2.bin`（保留 NVS 设置；首次建议从源码整片烧录）
 - v0.1 ~ v0.3 为开发过程版本，未单独留档；自 v0.4.0 起逐版归档。
 
 ## 仓库结构
@@ -203,7 +205,7 @@ esp32-epson-airprint/
 │  ├─ web_maint/index.html   # ★ 维护网页（中/英文），构建时打包成 src/maint_page.h
 │  ├─ tools/                 # 构建前脚本：gen_local_config.py、gen_maint_page.py
 │  ├─ platformio.ini         # PlatformIO 工程（esp32s3 / N16R8）
-│  ├─ CMakeLists.txt         # 固件版本 0.5.1
+│  ├─ CMakeLists.txt         # 固件版本 0.5.2
 │  ├─ partitions.csv         # nvs / otadata / 2×4MB OTA / coredump
 │  ├─ sdkconfig.defaults     # 16MB flash / 8MB Octal PSRAM / 看门狗 / OTA 回滚 / coredump
 │  ├─ .env.example           # 出厂默认配置模板（不要提交 .env）
