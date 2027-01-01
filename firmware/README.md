@@ -33,7 +33,7 @@ firmware/
 │  ├─ gen_local_config.py    .env.example + .env → src/local_config.h
 │  └─ gen_maint_page.py      web_maint/index.html → src/maint_page.h
 ├─ platformio.ini            PlatformIO 工程（esp32s3）
-├─ CMakeLists.txt            固件版本号（当前 0.5.2）
+├─ CMakeLists.txt            固件版本号（当前 0.5.3）
 ├─ partitions.csv            nvs / otadata / 2×4MB OTA / coredump
 ├─ sdkconfig.defaults        16MB flash、8MB Octal PSRAM、看门狗、OTA 回滚、coredump
 ├─ .env.example              出厂默认配置模板（Wi-Fi、服务名、主机名、MODE）；不要提交 .env

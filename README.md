@@ -129,7 +129,7 @@ pio device monitor -p COM6 -b 115200
 
 ## 验证记录（EPSON L3151 实测）
 
-> 以下全部在真机 **EPSON L3151**（USB `04B8:1143`，`L3150 Series`，固件 `ESCPR1`，只认 ESC/P-R）上完成；测试固件 v0.4.0 ~ v0.5.2，板子为 ESP32-S3-N16R8，打印机接板子 `ESP32-OTG` 口。
+> 以下全部在真机 **EPSON L3151**（USB `04B8:1143`，`L3150 Series`，固件 `ESCPR1`，只认 ESC/P-R）上完成；测试固件 v0.4.0 ~ v0.5.3，板子为 ESP32-S3-N16R8，打印机接板子 `ESP32-OTG` 口。
 
 | # | 验证项 | 方法 | 结果 |
 |---|---|---|---|
@@ -147,6 +147,7 @@ pio device monitor -p COM6 -b 115200
 | 12 | **「名称」页空白修复（v0.5.0）** | 原状态卡 `span#p-name` 与名称页 `section#p-name` 重名，切换 Tab 只隐藏了 span、section 恒为 `hidden` | ✅ 状态 span 改名 `p-airname`；页面无重复 id、无缺失 id 引用，JS `node --check` 通过 |
 | 13 | **芯片温度（v0.5.1）** | `/api/status` 的 `system.temp` 与状态页「系统 → 芯片温度」；开机日志 | ✅ 日志 `temperature_sensor: Range [-10°C ~ 80°C], error < 1°C`、`chip temperature sensor ready: 44.8 C`；`/api/status` 返回 `"temp":46.8`，页面行 `s-temp` 存在；连续采样稳定在 46.8 °C（芯片 die 温度，高于室温属正常） |
 | 14 | **页首乱码「284.4 / @EJL」修复（v0.5.2）** | 用户实打发现首页左上印出 `284.4` 与 `@EJL`。根因：驱动开头 IEEE-1284.4 退出包序列第二行 `@EJL` 只补了 1 个空格（全包 23 B），而长度字段 `0x1B` = 27 B；打印机错帧后把残余字节当文字打印 | ✅ 对照官方 GPL `epson-escpr-api.c` 的 `ExitPacketMode` 补齐为 `@EJL` + 5 空格 + `\n`（整包 27 B）；host 对比 C/Python 作业 PASS；网页测试页作业 497,773 B（原 497,769，+4 B = 补齐字节）12.6 s 正常出纸 |
+| 15 | **页眉/顶部内容被吃掉 → 上边距补偿（v0.5.3）** | 修掉乱码后用户发现首页顶部缺约 15 mm（顶横条不见、色条几乎贴边）。逐像素量旧照片对比同几何：水平正常、纵向整体偏高约 15 mm = **进纸定位送过头约 15 mm**（硬件特性） | ✅ 驱动 `margin_top` 3 mm → **18 mm**（IPP 同步声明，iPhone 排版也多留 15 mm）；测试页 473,704 B / 9.9 s，照片确认 **3 mm 顶横条回来、四周边框完整、`L3151 / ESCPR OK` 与色条位置正确** |
 
 ![L3151 打印出的 ESC/P-R 测试页](docs/images/l3151-escpr-testpage.jpg)
 
@@ -154,7 +155,7 @@ pio device monitor -p COM6 -b 115200
 
 **这台 L3151 的已知硬件特点（非固件问题）**
 
-- **送纸器机械老毛病**：偶发报送纸器故障、或首页顶部几毫米印不出来（例如测试页顶部边框缺失）。同一份数据重打或换纸后正常；维护页已加排查提示。
+- **送纸器机械老毛病**：偶发报送纸器故障；**进纸定位会偏约 15 mm**（顶部几毫米～一厘米多印不出来：以前测试页顶部边框缺失、修掉页首乱码后露出页眉缺失）。**固件已把上边距从 3 mm 调到 18 mm 补偿**（v0.5.3，IPP 同步声明让 iPhone 排版也留出这段），补偿后测试页顶横条、四周边框完整。进纸失败时仍可能整张卡住，重试或换纸即可。维护页已加排查提示。
 - **没有电子墨量检测**：L3151 属于无屏基础款，墨仓里没有传感器，爱普生官方口径是「实际余量请目视墨仓刻度线」；软件里的墨量即使有也是按耗墨估算，无屏机型通常不提供百分比。所以网页不显示墨量、不造假数据。
 - 只支持 **2.4 GHz Wi-Fi**；USB Full Speed 下 A4 360 dpi 彩页约 20 秒/页。
 
@@ -175,10 +176,11 @@ pio device monitor -p COM6 -b 115200
 | v0.5.0 | [`firmware/bin/esp32-epson-airprint-v0.5.0.bin`](firmware/bin/esp32-epson-airprint-v0.5.0.bin) | 新增**打印记录**（NVS 持久 50 条 + 网页「打印记录」卡片 + `/api/history`）并修复「名称」页空白；Flash 26.0%、RAM 20.5% |
 | v0.5.1 | [`firmware/bin/esp32-epson-airprint-v0.5.1.bin`](firmware/bin/esp32-epson-airprint-v0.5.1.bin) | 新增**芯片温度**（状态页「系统 → 芯片温度」+ `/api/status` 的 `system.temp`，ESP32-S3 内置温度传感器）；Flash 26.1%、RAM 20.5% |
 | v0.5.2 | [`firmware/bin/esp32-epson-airprint-v0.5.2.bin`](firmware/bin/esp32-epson-airprint-v0.5.2.bin) | 修复打印页首多出 `284.4` / `@EJL` 乱码（IEEE-1284.4 退出包补齐 27 字节）；功能同 0.5.1；Flash 26.1%、RAM 20.5% |
+| v0.5.3 | [`firmware/bin/esp32-epson-airprint-v0.5.3.bin`](firmware/bin/esp32-epson-airprint-v0.5.3.bin) | **上边距 3 mm → 18 mm**，补偿 L3151 进纸定位偏 ~15 mm，修复页眉/顶部被吃掉；其余同 v0.5.2；Flash 26.1%、RAM 20.5% |
 
 - 从源码烧录：`pio run -e esp32s3 -t upload --upload-port COMx`
 - 用网页升级：维护页「固件升级（OTA）」直接上传该 `.bin`（双 OTA 分区 + 自动回滚）
-- 用 esptool 烧应用镜像：`esptool.py --chip esp32s3 write_flash 0x20000 firmware/bin/esp32-epson-airprint-v0.5.2.bin`（保留 NVS 设置；首次建议从源码整片烧录）
+- 用 esptool 烧应用镜像：`esptool.py --chip esp32s3 write_flash 0x20000 firmware/bin/esp32-epson-airprint-v0.5.3.bin`（保留 NVS 设置；首次建议从源码整片烧录）
 - v0.1 ~ v0.3 为开发过程版本，未单独留档；自 v0.4.0 起逐版归档。
 
 ## 仓库结构
@@ -205,7 +207,7 @@ esp32-epson-airprint/
 │  ├─ web_maint/index.html   # ★ 维护网页（中/英文），构建时打包成 src/maint_page.h
 │  ├─ tools/                 # 构建前脚本：gen_local_config.py、gen_maint_page.py
 │  ├─ platformio.ini         # PlatformIO 工程（esp32s3 / N16R8）
-│  ├─ CMakeLists.txt         # 固件版本 0.5.2
+│  ├─ CMakeLists.txt         # 固件版本 0.5.3
 │  ├─ partitions.csv         # nvs / otadata / 2×4MB OTA / coredump
 │  ├─ sdkconfig.defaults     # 16MB flash / 8MB Octal PSRAM / 看门狗 / OTA 回滚 / coredump
 │  ├─ .env.example           # 出厂默认配置模板（不要提交 .env）
@@ -259,7 +261,7 @@ esp32-epson-airprint/
 
 ## 已知限制
 
-- L3151 的**送纸器机械老毛病**（进纸偶尔失败、首页顶部边框缺失）是硬件问题，不是打印数据问题。
+- L3151 的**送纸器机械老毛病**（进纸偶尔失败、进纸定位偏约 15 mm）是硬件问题，不是打印数据问题；固件已用上边距 18 mm 补偿（v0.5.3），仍可能出现进纸失败需重试。
 - **墨量**：L3151 属无屏基础款，无墨量传感器、无软件百分比（官方：只能目视墨仓刻度），网页不显示墨量；不支持扫描（本项目只做打印）。
 - 只支持 **2.4 GHz Wi-Fi**。
 - ESP32-S3 USB 为 Full Speed（12 Mbps），A4 360 dpi 彩页一页约 20–30 秒；只向 iOS 声明 360 dpi。

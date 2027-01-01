@@ -161,6 +161,8 @@ endp / endj / JE          结束页/作业
 
 ---
 
+- **01-01 15:34–15:47 v0.5.3（上边距 3 mm → 18 mm，补偿进纸定位偏 15 mm）**：修掉页首乱码后用户报「前几行/页眉没打印出来」。对比 12-26 旧照片与 01-01 新照片逐像素量：水平方向准确（3 mm 左边距）、纵向整体偏高约 15 mm、顶横条完全在纸外 → **L3151 进纸定位送过头约 15 mm（硬件特性，非固件坐标错误）**。改 `components/printers/epson_escpr.c` `.margin_top = 300` → **`1800`（18 mm）**（IPP 同步声明，iPhone 排版也留足顶部）；驱动行高仍 360 dpi。编译 Flash 1,095,560 B（26.1%）；OTA 后测试页 `473,704 B / 9.9 s`（较 0.5.2 少约 24 KB = 少 15 mm 行数）。用户拍照确认：**顶横条、左右底边框、7 色条/灰块/`L3151`/`ESCPR OK` 全部完整正确**。归档 `firmware/bin/esp32-epson-airprint-v0.5.3.bin`（1,095,632 B，SHA-256 `78f3b7ec…`）。
+
 - **12-27 12:41–12:46 v0.5.2（修复页首「284.4 / @EJL」乱码）**：用户打印图片文档发现首页左上多出 `284.4` 与 `@EJL`。根因：移植的 `ExitPacketMode` 第二行 `@EJL` 只补 1 个空格（整包 23 B），而首 4 字节长度字段 `00 00 00 1B`（=27 B，计数含 5 B 头）要求整包 27 B；打印机错帧后把残余字节当文本打印。对照官方 GPL `epson-escpr-api.c`：应为 `0x00 0x00 0x00 0x1B 0x01 + "@EJL 1284.4\n" + "@EJL" + 5 空格 + "\n"`（5+12+10=27）。修正 `components/printers/epson_escpr.c` 与 `tools/epson_escpr_test.py`（同步 `compare_jobs.py` 断言）；host 对比 C/Python 作业 **PASS**；编译 Flash 1,095,215 B（26.1%）、RAM 20.5%；OTA 9.6 s；网页测试页 497,773 B（比旧 +4 B 正好=补齐的 4 空格）/ 12.6 s 正常出纸。**旧版所有作业其实页首都有这段乱码，之前测试页顶部被送纸器切掉几毫米才没露出来**。归档 `firmware/bin/esp32-epson-airprint-v0.5.2.bin`（1,095,616 B，SHA-256 `1259f436…`）。
 
 - **19:24–19:30 v0.5.1（芯片温度）**：`maint_init()` 安装并使能 ESP32-S3 内置温度传感器（`esp_driver_tsens`，`TEMPERATURE_SENSOR_CONFIG_DEFAULT(-10, 80)`；`src/CMakeLists.txt` 加 `REQUIRES esp_driver_tsens`；`main.c` 在 `history_init()` 后调用）；`/api/status` 的 `system` 新增 `temp`（°C，每次请求现测一次；失败 `null`；读取用互斥锁串行化）；状态页「系统」卡新增「芯片温度」行（≥70 °C 标红，中英）。读数是 **芯片 die 温度不是环境温度**。编译：Flash 1,095,207 B（26.1%）、RAM 20.5%（67,104 B）；OTA 9.5 s。实测：日志 `temperature_sensor: Range [-10°C ~ 80°C], error < 1°C`、`chip temperature sensor ready: 44.8 C`；`/api/status` `temp:46.8`，连续采样 46.8 °C。顺手修的：`/api/status` 原 `"mdns":%s}}` 含两个 `}`（system + 外层），拆分加 temp 时少写一个导致 JSON 解析失败，已补成 `}}`。已归档 `firmware/bin/esp32-epson-airprint-v0.5.1.bin`（1,095,616 B，SHA-256 `d4bb0836…`）。
@@ -199,6 +201,7 @@ endp / endj / JE          结束页/作业
 | **v0.5.0 分页 / 重启保留 / 清空 / PIN** | `limit=1&offset=1`；重启；设 PIN 后无 PIN / 带 PIN 调 `/api/history/clear` | ✅ 分页 id=2；重启 3 条完整；无 PIN 403 `pin_required`；带 PIN 清空 total=0；随后关 PIN |
 | **v0.5.0 名称页修复 / 页面校验** | 抓 `GET /` 检查 id 与 JS | ✅ 无重复 id、无缺失 id 引用、`node --check` 通过；状态页显示 `p-airname`，名称 section 可切换显示（表单由用户目视确认） |
 | **v0.5.2 页首乱码修复** | C 驱动 / Python 测试页 host 对比；OTA 后打网页测试页 | ✅ `compare_jobs.py` PASS（首包 27 B、`@EJL` 5 空格）；测试页返回 `bytes:497773, ms:12629, dpi:360`（+4 B 与补齐一致）正常出纸 |
+| **v0.5.3 上边距补偿（进纸定位偏 15 mm）** | 驱动 `margin_top=1800`，OTA 后打测试页 + 用户拍照 | ✅ 测试页 473,704 B / 9.9 s；照片确认顶横条回来、边框完整、色条与文字位置正确 |
 | **v0.5.1 芯片温度** | `/api/status` + 页面 + 启动日志 | ✅ `"temp":46.8`、日志 `chip temperature sensor ready: 44.8 C`、页面含 `s-temp` 行；连续采样稳定 46.8 °C（8-bit 原始值，约 1 °C 分辨率） |
 
 **尚未真机逐项验证：**
@@ -233,7 +236,7 @@ pio device monitor -p COM6 -b 115200   # 串口日志（CH340）
 
 ## 8. 已知限制
 
-- **送纸器**：本机 L3151 有机械老毛病（偶发 feeder 故障、首页顶部边框缺几毫米），非固件问题；网页已加提示。
+- **送纸器**：本机 L3151 有机械老毛病（偶发 feeder 故障、进纸定位偏约 15 mm），非固件问题；**v0.5.3 起用上边距 18 mm 补偿**（`epson_escpr.c` `.margin_top=1800`，IPP 同步），顶部内容不再被吃掉；网页有提示。
 - **墨量**：L3151 为无屏基础款、没有墨量传感器，爱普生官方说明这类机型没有可显示的墨量百分比（要确认余量只能目视墨仓刻度）；软件里即使有也只是按耗墨估算的值。界面不显示、不做假数据。
 - **扫描**：不做；MI_00 扫描仪接口未驱动，扫描组件与 eSCL 广播已从固件移除。
 - **单打印机为主**：上游支持两个 USB 槽，维护页与作业列表只面向打印机 0。
@@ -257,7 +260,7 @@ pio device monitor -p COM6 -b 115200   # 串口日志（CH340）
 - `src/history.c/.h` — 打印记录（NVS 持久 50 条；NVS 读/写统一由内部 RAM worker 执行）
 - `src/maint.c/.h` + `web_maint/index.html` + `tools/gen_maint_page.py` — 网页维护界面与 API
 - `src/crc32.h` — 小型 CRC-32（UUID 标签、dry-run 校验）
-- `components/printers/epson_escpr.c` — ★ Epson L3150 系列 ESC/P-R 驱动（v0.5.2 修正开头 IEEE-1284.4 退出包为完整 27 字节）
+- `components/printers/epson_escpr.c` — ★ Epson L3150 系列 ESC/P-R 驱动（v0.5.2 开头 IEEE-1284.4 退出包补成 27 字节；v0.5.3 上边距 3 mm→18 mm 补偿本机进纸偏移）
 - `firmware/bin/` — 各版本编译好的 `.bin` 与 `SHA256SUMS`
 
 *修改：*

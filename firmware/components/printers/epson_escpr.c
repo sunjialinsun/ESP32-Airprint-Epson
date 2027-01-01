@@ -604,7 +604,11 @@ const printer_driver_t epson_l3150_driver = {
     .npapers = (int)(sizeof(PAPERS) / sizeof(PAPERS[0])),
     .margin_left = 300,
     .margin_right = 300,
-    .margin_top = 300,
+    // 18 mm instead of the paper's 3 mm: this L3151 feeds the sheet about 15 mm
+    // too far (or starts printing 15 mm early), shifting everything ~15 mm up
+    // and clipping the top of the page. The extra declared top margin moves the
+    // raster back down; IPP media-top-margin tells iOS to keep content below it.
+    .margin_top = 1800,
     .margin_bottom = 1400,
     .job_begin = job_begin,
     .page_begin = page_begin,
